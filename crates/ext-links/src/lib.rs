@@ -1,0 +1,287 @@
+//! lsdocs-ext-links: a port of Sphinx's `extlinks`. Each link named in
+//! the settings is a role: ``:issue:`12` `` links to the link's `url`
+//! with `%s` replaced by `12`, showing its `caption` filled the same way
+//! (or the URL without one); ``:issue:`this one <12>` `` shows `this one`.
+
+use std::collections::BTreeMap;
+
+use lsdocs_plugin_sdk::doctree::{Custom, Link, Node, Text};
+use lsdocs_plugin_sdk::protocol::{
+    ConfigInfo, RenderTransformEachParams, RenderTransformEachResult, RoleSyntax, Syntax,
+};
+use lsdocs_plugin_sdk::{Context, Plugin, PluginResult, Setup, Transformer, config};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The plugin's settings (`.config/lsdocs/<name>/settings.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// The links, by role name.
+    pub links: BTreeMap<String, LinkTemplate>,
+}
+
+/// One link: a role's URL and caption templates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkTemplate {
+    /// The URL, with `%s` where the role's target goes.
+    pub url: String,
+    /// The text shown, with `%s` where the target goes; the URL if unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+impl Settings {
+    /// Reads the settings the loader handed the host (null for none).
+    fn from_value(value: &Value) -> Settings {
+        Settings::deserialize(value).unwrap_or_default()
+    }
+}
+
+/// The settings loader: `lsdocs/<name>/settings.toml`, checked, and every
+/// `url` holding `%s`.
+fn loader(config: &ConfigInfo) -> Result<config::Loaded, String> {
+    let loaded = config::settings_toml_as::<Settings>(config)?;
+    for (role, link) in &Settings::from_value(&loaded.settings).links {
+        if !link.url.contains("%s") {
+            return Err(format!("link `{role}`: `url` has no `%s`"));
+        }
+    }
+    Ok(loaded)
+}
+
+/// The plugin, as registered with the host.
+pub fn plugin() -> Plugin {
+    Plugin::new("ext-links", env!("CARGO_PKG_VERSION"))
+        .settings(loader)
+        .syntax(|setup: &Setup| Syntax {
+            roles: Settings::from_value(&setup.settings)
+                .links
+                .into_keys()
+                .map(|name| RoleSyntax { name })
+                .collect(),
+            ..Syntax::default()
+        })
+        .cacheable()
+        .transformer(ExtLinks)
+}
+
+/// The transformer.
+struct ExtLinks;
+
+impl Transformer for ExtLinks {
+    fn nodes(&self) -> Vec<String> {
+        vec!["custom:role".into()]
+    }
+
+    async fn apply(
+        &self,
+        params: RenderTransformEachParams,
+        ctx: &Context,
+    ) -> PluginResult<RenderTransformEachResult> {
+        let settings = Settings::from_value(ctx.settings());
+        let mut document = params.document;
+        rewrite(&mut document.children, &settings.links);
+        Ok(RenderTransformEachResult {
+            document,
+            ..RenderTransformEachResult::default()
+        })
+    }
+}
+
+/// Replaces the role nodes of `links` in `nodes` (and below) with links.
+fn rewrite(nodes: &mut [Node], links: &BTreeMap<String, LinkTemplate>) {
+    for node in nodes.iter_mut() {
+        if let Node::Custom(c) = node
+            && let Some(link) = link(c, links)
+        {
+            *node = link;
+            continue;
+        }
+        if let Some(children) = node.children_mut() {
+            rewrite(children, links);
+        }
+    }
+}
+
+/// The link a role node of `links` stands for.
+fn link(c: &Custom, links: &BTreeMap<String, LinkTemplate>) -> Option<Node> {
+    if c.kind != "role" {
+        return None;
+    }
+    let template = links.get(c.attrs.get("name")?.as_str()?)?;
+    let raw = c
+        .attrs
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let (title, target) = split_title(raw);
+    let url = template.url.replace("%s", &target);
+    let shown = title.unwrap_or_else(|| match &template.caption {
+        Some(caption) => caption.replace("%s", &target),
+        None => url.clone(),
+    });
+    Some(Node::Link(Link {
+        span: c.span,
+        url,
+        title: None,
+        target: None,
+        children: vec![Node::Text(Text {
+            span: None,
+            value: shown,
+        })],
+    }))
+}
+
+/// `title <target>`: the title (if any) and the target.
+fn split_title(text: &str) -> (Option<String>, String) {
+    let text = text.trim();
+    if let Some(rest) = text.strip_suffix('>')
+        && let Some(i) = rest.rfind('<')
+        && i > 0
+        && rest[..i].ends_with(char::is_whitespace)
+    {
+        return (
+            Some(rest[..i].trim().to_owned()),
+            rest[i + 1..].trim().to_owned(),
+        );
+    }
+    (None, text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use lsdocs_plugin_sdk::doctree::{Document, Paragraph, Span, text};
+    use lsdocs_plugin_sdk::protocol::InitializeParams;
+    use lsdocs_plugin_sdk::testing;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    const ISSUE: &str = "[links.issue]\nurl = \"https://x.test/issues/%s\"\ncaption = \"#%s\"\n";
+
+    /// A project in a fresh directory, with an `ext-links` instance named
+    /// `links` whose settings are `settings`.
+    fn project(tag: &str, settings: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("lsdocs-ext-links-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join(".config/lsdocs/links/settings.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, settings).unwrap();
+        root
+    }
+
+    fn params(root: &std::path::Path) -> InitializeParams {
+        InitializeParams {
+            config: ConfigInfo {
+                dir: root.join(".config").to_string_lossy().into_owned(),
+                name: "links".into(),
+            },
+            ..InitializeParams::default()
+        }
+    }
+
+    /// The plugin set up with `settings`.
+    fn set_up(tag: &str, settings: &str) -> (Plugin, Setup) {
+        let root = project(tag, settings);
+        let plugin = plugin();
+        let setup = testing::setup(&plugin, params(&root));
+        let _ = std::fs::remove_dir_all(&root);
+        (plugin, setup)
+    }
+
+    fn role(name: &str, raw: &str) -> Node {
+        Custom {
+            span: Some(Span::new(3, 9)),
+            kind: "role".into(),
+            attrs: BTreeMap::from([("name".into(), json!(name)), ("text".into(), json!(raw))]),
+            ..Custom::default()
+        }
+        .into()
+    }
+
+    /// `node`, in a paragraph, after the transform.
+    async fn transformed(tag: &str, settings: &str, node: Node) -> Node {
+        let (plugin, setup) = set_up(tag, settings);
+        let mut doc = Document::new("index.md");
+        doc.children.push(
+            Paragraph {
+                children: vec![node],
+                ..Paragraph::default()
+            }
+            .into(),
+        );
+        let mut out = testing::run_transform(&plugin, &setup, vec![doc])
+            .await
+            .unwrap();
+        let Node::Paragraph(p) = out.remove(0).0.children.remove(0) else {
+            panic!("not a paragraph")
+        };
+        p.children.into_iter().next().unwrap()
+    }
+
+    fn link(url: &str, shown: &str) -> Node {
+        Link {
+            span: Some(Span::new(3, 9)),
+            url: url.into(),
+            children: vec![text(shown)],
+            ..Link::default()
+        }
+        .into()
+    }
+
+    #[tokio::test]
+    async fn caption_template_fills_the_text() {
+        let node = transformed("caption", ISSUE, role("issue", "12")).await;
+        assert_eq!(node, link("https://x.test/issues/12", "#12"));
+    }
+
+    #[tokio::test]
+    async fn title_overrides_the_caption() {
+        let node = transformed("title", ISSUE, role("issue", "this one <13>")).await;
+        assert_eq!(node, link("https://x.test/issues/13", "this one"));
+    }
+
+    #[tokio::test]
+    async fn no_caption_shows_the_url() {
+        let settings = "[links.pep]\nurl = \"https://peps.test/pep-%s/\"\n";
+        let node = transformed("no-caption", settings, role("pep", "8")).await;
+        assert_eq!(
+            node,
+            link("https://peps.test/pep-8/", "https://peps.test/pep-8/")
+        );
+    }
+
+    #[test]
+    fn url_without_placeholder_fails_initialize() {
+        let root = project(
+            "no-placeholder",
+            "[links.home]\nurl = \"https://x.test/\"\n",
+        );
+        let err = plugin().setup(&params(&root)).unwrap_err();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(err.contains("link `home`: `url` has no `%s`"), "{err}");
+    }
+
+    #[test]
+    fn roles_are_declared_from_settings() {
+        let settings = format!("{ISSUE}[links.pep]\nurl = \"https://peps.test/pep-%s/\"\n");
+        let (plugin, setup) = set_up("declared", &settings);
+        let caps = plugin.capabilities_for(&setup);
+        let roles: Vec<_> = caps.syntax.roles.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(roles, ["issue", "pep"]);
+        let transform = caps.transform.unwrap();
+        assert_eq!(transform.nodes, ["custom:role"]);
+        assert!(caps.cache.is_some());
+    }
+
+    #[tokio::test]
+    async fn other_roles_are_left_alone() {
+        let node = role("kbd", "Ctrl");
+        assert_eq!(transformed("other", ISSUE, node.clone()).await, node);
+    }
+}
