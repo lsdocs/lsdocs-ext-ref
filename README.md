@@ -21,6 +21,13 @@ their Sphinx inventories (`objects.inv`, version 2).
   other role matches an entry of its domain by name. Pending references,
   and role nodes the declarations cover, become links; a role node that
   does not resolve becomes a pending reference for the host to report.
+- `export`: with `export = true` (the default), the collect pass gathers
+  every document's objects (`ObjectTarget`s) and title, and after
+  rendering the plugin writes `objects.inv`: each object at
+  `<page>#<id>`, and each document as `std:doc` at its page, named by
+  its source without the extension. As Sphinx does, labels and terms
+  are lower-cased and get priority -1, as do documents; other objects
+  get 1. Documents without a page add nothing.
 - Put `ext-ref` after `apidoc` and `sphinx-addons` in the project's
   plugins: it takes every role node its declarations cover, including
   those a plugin declared by name (`py:func`), so it must see only what
@@ -36,11 +43,15 @@ their Sphinx inventories (`objects.inv`, version 2).
 - Unprefixed roles (`:func:` for `:py:func:`) are not declared; only
   `<domain>:<role>` (apidoc's `primary` option declares them for the
   domain it documents).
+- The exported inventory's version is empty, and its project name is
+  the site title (empty without one).
+- Exporting, ext-ref collects from every document, so changing any
+  document re-runs its transform on all of them (the collected data
+  feeds the cache keys).
 - Domain patterns need parsers that support them (lsdocs-protocol#30).
 
 ## TODO
 
-- [ ] Exporting this project's `objects.inv`.
 - [ ] The `ext-ref` builtin in the lsdocs CLI.
 - [ ] The `ext-links` plugin (a port of Sphinx's extlinks).
 - [ ] Figures' first labels are missing from exported inventories (#1).
