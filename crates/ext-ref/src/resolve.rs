@@ -1,6 +1,6 @@
 //! Resolving references against inventories.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use lsdocs_plugin_sdk::doctree::{InlineCode, Link, Node, PendingReference, Text};
 use serde_json::Value;
@@ -12,6 +12,58 @@ use crate::settings::Source;
 /// A loaded inventory: its name in the settings, where it is, and its
 /// entries.
 pub type Loaded = (String, Source, Inventory);
+
+/// The loaded inventories, indexed by name, with the roles they declare.
+#[derive(Debug, Default)]
+pub struct Inventories {
+    loaded: Vec<Loaded>,
+    /// For each inventory: entry indices by name (lower-cased for labels
+    /// and terms, which compare lower-cased).
+    index: Vec<HashMap<String, Vec<usize>>>,
+    declared: Vec<String>,
+}
+
+impl Inventories {
+    /// Indexes `loaded` (in settings order).
+    pub fn new(loaded: Vec<Loaded>) -> Self {
+        let index = loaded
+            .iter()
+            .map(|(_, _, inv)| {
+                let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+                for (i, e) in inv.entries.iter().enumerate() {
+                    by_name.entry(key(e)).or_default().push(i);
+                }
+                by_name
+            })
+            .collect();
+        let declared = roles::declared_roles(&loaded);
+        Self {
+            loaded,
+            index,
+            declared,
+        }
+    }
+
+    /// The inventories, in settings order.
+    pub fn loaded(&self) -> &[Loaded] {
+        &self.loaded
+    }
+
+    /// The roles the plugin declares for them (see
+    /// [`roles::declared_roles`]).
+    pub fn declared(&self) -> &[String] {
+        &self.declared
+    }
+}
+
+/// An entry's name in the index.
+fn key(e: &Entry) -> String {
+    if lower_cased(e) {
+        e.name.to_lowercase()
+    } else {
+        e.name.clone()
+    }
+}
 
 /// A reference to look up.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,7 +82,7 @@ pub struct Ref {
 /// Looks `r` up: the URL of the entry it names and the entry's display
 /// name, if any. The first inventory (in settings order) with a match
 /// wins; within one, the lowest priority number.
-pub fn resolve(r: &Ref, inventories: &[Loaded]) -> Option<(String, Option<String>)> {
+pub fn resolve(r: &Ref, inventories: &Inventories) -> Option<(String, Option<String>)> {
     let any = r.role == "any";
     let types = roles::objtypes(&r.domain, &r.role);
     let matches = |e: &Entry, name: &str| {
@@ -43,10 +95,19 @@ pub fn resolve(r: &Ref, inventories: &[Loaded]) -> Option<(String, Option<String
             }
     };
     for name in candidates(r) {
-        for (_, source, inv) in inventories {
-            let best = inv
-                .entries
+        // The entries named `name`, as written or lower-cased.
+        let lower = name.to_lowercase();
+        let keys = if lower == name {
+            vec![name.as_str()]
+        } else {
+            vec![name.as_str(), lower.as_str()]
+        };
+        for ((_, source, inv), index) in inventories.loaded.iter().zip(&inventories.index) {
+            let best = keys
                 .iter()
+                .filter_map(|k| index.get(*k))
+                .flatten()
+                .filter_map(|&i| inv.entries.get(i))
                 .filter(|e| matches(e, &name))
                 .min_by_key(|e| e.priority);
             if let Some(e) = best {
@@ -97,12 +158,11 @@ fn join(base: &str, uri: &str) -> String {
 
 /// Resolves the references in `nodes` (and below): pending references,
 /// and role nodes of the roles the plugin declares.
-pub fn rewrite(nodes: &mut [Node], inventories: &[Loaded]) {
-    let declared = roles::declared_roles(inventories);
-    rewrite_in(nodes, inventories, &declared);
+pub fn rewrite(nodes: &mut [Node], inventories: &Inventories) {
+    rewrite_in(nodes, inventories, inventories.declared());
 }
 
-fn rewrite_in(nodes: &mut [Node], inventories: &[Loaded], declared: &[String]) {
+fn rewrite_in(nodes: &mut [Node], inventories: &Inventories, declared: &[String]) {
     for node in nodes.iter_mut() {
         if let Some(pending) = role_node(node, declared) {
             *node = Node::PendingReference(pending);
@@ -120,7 +180,7 @@ fn rewrite_in(nodes: &mut [Node], inventories: &[Loaded], declared: &[String]) {
 }
 
 /// The link a pending reference resolves to, if it does.
-fn link(p: &PendingReference, inventories: &[Loaded]) -> Option<Node> {
+fn link(p: &PendingReference, inventories: &Inventories) -> Option<Node> {
     let r = Ref {
         domain: p.domain.clone(),
         role: p.role.clone(),
@@ -135,6 +195,11 @@ fn link(p: &PendingReference, inventories: &[Loaded]) -> Option<Node> {
                 value: d,
             })]
         }
+        // Untitled, with no name to show: the target, not an empty link.
+        _ if p.children.is_empty() => vec![Node::Text(Text {
+            span: None,
+            value: p.target.clone(),
+        })],
         _ => p.children.clone(),
     };
     Some(Node::Link(Link {
@@ -325,7 +390,7 @@ mod tests {
 
     #[test]
     fn py_func_matches_function() {
-        let invs = [python()];
+        let invs = Inventories::new(vec![python()]);
         assert_eq!(
             url(resolve(&r("py", "func", "os.path.join"), &invs)),
             "https://docs.python.org/3/library/os.path.html#os.path.join"
@@ -337,14 +402,14 @@ mod tests {
 
     #[test]
     fn py_class_matches_exception() {
-        let invs = [python()];
+        let invs = Inventories::new(vec![python()]);
         assert!(resolve(&r("py", "class", "ValueError"), &invs).is_some());
         assert!(resolve(&r("py", "exc", "ValueError"), &invs).is_some());
     }
 
     #[test]
     fn scoped_lookup_prefers_the_innermost_scope() {
-        let invs = [inv(
+        let invs = Inventories::new(vec![inv(
             "p",
             "https://p.test/",
             vec![
@@ -352,7 +417,7 @@ mod tests {
                 entry("a.f", "py:function", 1, "a.html#a.f", None),
                 entry("a.b.f", "py:function", 1, "ab.html#a.b.f", None),
             ],
-        )];
+        )]);
         let mut scoped = r("py", "func", "f");
         scoped.scope = vec!["a".into(), "b".into()];
         assert_eq!(url(resolve(&scoped, &invs)), "https://p.test/ab.html#a.b.f");
@@ -364,11 +429,11 @@ mod tests {
 
     #[test]
     fn cpp_scopes_join_with_double_colons() {
-        let invs = [inv(
+        let invs = Inventories::new(vec![inv(
             "c",
             "https://c.test/",
             vec![entry("ns::f", "cpp:function", 1, "f.html#$", None)],
-        )];
+        )]);
         let mut scoped = r("cpp", "func", "f");
         scoped.scope = vec!["ns".into()];
         assert_eq!(url(resolve(&scoped, &invs)), "https://c.test/f.html#$");
@@ -376,7 +441,7 @@ mod tests {
 
     #[test]
     fn labels_compare_lower_cased() {
-        let invs = [python()];
+        let invs = Inventories::new(vec![python()]);
         assert!(resolve(&r("std", "ref", "Tut-Intro"), &invs).is_some());
         // Other names compare as they are.
         assert_eq!(resolve(&r("py", "func", "OS.path.join"), &invs), None);
@@ -384,7 +449,7 @@ mod tests {
 
     #[test]
     fn first_inventory_wins() {
-        let invs = [
+        let invs = Inventories::new(vec![
             inv(
                 "one",
                 "https://one.test/",
@@ -395,7 +460,7 @@ mod tests {
                 "https://two.test/",
                 vec![entry("f", "py:function", 0, "2.html#f", None)],
             ),
-        ];
+        ]);
         assert_eq!(
             url(resolve(&r("py", "func", "f"), &invs)),
             "https://one.test/1.html#f"
@@ -404,7 +469,7 @@ mod tests {
 
     #[test]
     fn lowest_priority_wins_within_one() {
-        let invs = [inv(
+        let invs = Inventories::new(vec![inv(
             "one",
             "https://one.test/",
             vec![
@@ -412,7 +477,7 @@ mod tests {
                 entry("f", "py:function", 0, "high.html#f", None),
                 entry("f", "py:function", 1, "mid.html#f", None),
             ],
-        )];
+        )]);
         assert_eq!(
             url(resolve(&r("py", "func", "f"), &invs)),
             "https://one.test/high.html#f"
@@ -421,7 +486,7 @@ mod tests {
 
     #[test]
     fn any_matches_every_domain_and_type() {
-        let invs = [python()];
+        let invs = Inventories::new(vec![python()]);
         assert!(resolve(&r("std", "any", "str.join"), &invs).is_some());
         assert!(resolve(&r("std", "any", "TUT-INTRO"), &invs).is_some());
     }
@@ -437,7 +502,7 @@ mod tests {
     #[test]
     fn role_unknown_to_the_table_matches_by_name() {
         // `rs:fn` is not Sphinx's: any `rs` entry of that name will do.
-        let invs = [rust()];
+        let invs = Inventories::new(vec![rust()]);
         assert_eq!(
             url(resolve(&r("rs", "fn", "mycrate::f"), &invs)),
             "https://rs.test/f.html#$"
@@ -451,7 +516,7 @@ mod tests {
     #[test]
     fn relative_uri_joins_the_base_url() {
         // `$` was expanded when the inventory was read.
-        let invs = [inv(
+        let invs = Inventories::new(vec![inv(
             "python",
             "https://docs.python.org/3",
             vec![
@@ -464,7 +529,7 @@ mod tests {
                     None,
                 ),
             ],
-        )];
+        )]);
         assert_eq!(
             url(resolve(&r("py", "mod", "os"), &invs)),
             "https://docs.python.org/3/library/os.html#os"
@@ -504,6 +569,50 @@ mod tests {
         rewritten_with(node, &[python()])
     }
 
+    #[test]
+    fn lookups_do_not_scan_the_inventories() {
+        // Python's, NumPy's and SciPy's inventories hold over 100k entries
+        // together; a page set may hold thousands of references. Scanning
+        // every entry per reference took seconds; an index takes
+        // milliseconds. The bound is generous for slow machines.
+        let entries = (0..100_000)
+            .map(|i| entry(&format!("Label {i}"), "std:label", -1, "x.html", None))
+            .collect();
+        let invs = Inventories::new(vec![inv("big", "https://big.test/", entries)]);
+        let start = std::time::Instant::now();
+        for i in 0..2_000 {
+            let found = resolve(&r("std", "ref", &format!("label {}", i * 50)), &invs);
+            assert!(found.is_some(), "label {}", i * 50);
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn untitled_reference_to_an_entry_without_a_name_shows_its_target() {
+        // An untitled `:ref:` from sphinx-addons has no children; the
+        // entry has no display name (Sphinx writes `-` for a label
+        // without a title). Not an empty link: the target is shown.
+        let entries = vec![entry("anon", "std:label", -1, "a.html#anon", None)];
+        let pending = PendingReference {
+            domain: "std".into(),
+            role: "ref".into(),
+            target: "anon".into(),
+            ..PendingReference::default()
+        };
+        assert_eq!(
+            rewritten_with(pending.into(), &[inv("o", "https://o.test/", entries)]),
+            [Node::Link(Link {
+                url: "https://o.test/a.html#anon".into(),
+                children: vec![text("anon")],
+                ..Link::default()
+            })]
+        );
+    }
+
     fn rewritten_with(node: Node, inventories: &[Loaded]) -> Vec<Node> {
         let mut nodes = vec![
             Paragraph {
@@ -512,7 +621,7 @@ mod tests {
             }
             .into(),
         ];
-        rewrite(&mut nodes, inventories);
+        rewrite(&mut nodes, &Inventories::new(inventories.to_vec()));
         match nodes.remove(0) {
             Node::Paragraph(p) => p.children,
             other => panic!("{other:?}"),
