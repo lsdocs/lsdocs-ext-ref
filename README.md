@@ -13,11 +13,18 @@ their Sphinx inventories (`objects.inv`, version 2).
   from disk, or downloaded and cached in `.lsdocs-cache/ext-ref/` for
   `refresh_days`. A failed download falls back to a stale cached copy,
   else to no inventory, with a warning; it never fails a build.
-- `roles` and `resolve`: which object types each role takes (Sphinx's
-  tables) and the lookup. Pending references, and role nodes of the
-  domain roles the plugin declares (`py:func`, `cpp:class`, `std:ref`,
-  ...), become links; a role node that does not resolve becomes a pending
-  reference for the host to report.
+- `roles` and `resolve`: the roles declared and the lookup. The plugin
+  declares `std:ref`, `std:doc`, `std:term` and a domain pattern
+  (`py:*`, `cpp:*`, ...) for each other domain its inventories hold, so
+  any role of those domains parses. Sphinx's tables narrow the object
+  types its roles take (`py:class` takes classes and exceptions); any
+  other role matches an entry of its domain by name. Pending references,
+  and role nodes the declarations cover, become links; a role node that
+  does not resolve becomes a pending reference for the host to report.
+- Put `ext-ref` after `apidoc` and `sphinx-addons` in the project's
+  plugins: it takes every role node its declarations cover, including
+  those a plugin declared by name (`py:func`), so it must see only what
+  they left.
 
 ## Known limitations
 
@@ -27,7 +34,9 @@ their Sphinx inventories (`objects.inv`, version 2).
   a session; a build whose results all come from the cache does not
   repeat them.
 - Unprefixed roles (`:func:` for `:py:func:`) are not declared; only
-  `<domain>:<role>`.
+  `<domain>:<role>` (apidoc's `primary` option declares them for the
+  domain it documents).
+- Domain patterns need parsers that support them (lsdocs-protocol#30).
 
 ## TODO
 

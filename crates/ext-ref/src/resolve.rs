@@ -34,7 +34,8 @@ pub fn resolve(r: &Ref, inventories: &[Loaded]) -> Option<(String, Option<String
     let any = r.role == "any";
     let types = roles::objtypes(&r.domain, &r.role);
     let matches = |e: &Entry, name: &str| {
-        (any || (e.domain == r.domain && types.contains(&e.objtype.as_str())))
+        (any || (e.domain == r.domain
+            && types.is_none_or(|types| types.contains(&e.objtype.as_str()))))
             && if lower_cased(e) {
                 e.name.to_lowercase() == name.to_lowercase()
             } else {
@@ -79,7 +80,7 @@ fn candidates(r: &Ref) -> Vec<String> {
 
 fn separator(domain: &str) -> &'static str {
     match domain {
-        "c" | "cpp" => "::",
+        "c" | "cpp" | "rs" => "::",
         _ => ".",
     }
 }
@@ -97,7 +98,7 @@ fn join(base: &str, uri: &str) -> String {
 /// Resolves the references in `nodes` (and below): pending references,
 /// and role nodes of the roles the plugin declares.
 pub fn rewrite(nodes: &mut [Node], inventories: &[Loaded]) {
-    let declared = roles::declared_roles();
+    let declared = roles::declared_roles(inventories);
     rewrite_in(nodes, inventories, &declared);
 }
 
@@ -156,7 +157,7 @@ fn role_node(node: &Node, declared: &[String]) -> Option<PendingReference> {
         return None;
     }
     let name = c.attrs.get("name")?.as_str()?;
-    if !declared.iter().any(|d| d == name) {
+    if !roles::covers(declared, name) {
         return None;
     }
     let (domain, role) = name.split_once(':')?;
@@ -425,6 +426,28 @@ mod tests {
         assert!(resolve(&r("std", "any", "TUT-INTRO"), &invs).is_some());
     }
 
+    fn rust() -> Loaded {
+        inv(
+            "rust",
+            "https://rs.test/",
+            vec![entry("mycrate::f", "rs:function", 1, "f.html#$", None)],
+        )
+    }
+
+    #[test]
+    fn role_unknown_to_the_table_matches_by_name() {
+        // `rs:fn` is not Sphinx's: any `rs` entry of that name will do.
+        let invs = [rust()];
+        assert_eq!(
+            url(resolve(&r("rs", "fn", "mycrate::f"), &invs)),
+            "https://rs.test/f.html#$"
+        );
+        let mut scoped = r("rs", "fn", "f");
+        scoped.scope = vec!["mycrate".into()];
+        assert!(resolve(&scoped, &invs).is_some());
+        assert_eq!(resolve(&r("py", "fn", "mycrate::f"), &invs), None);
+    }
+
     #[test]
     fn relative_uri_joins_the_base_url() {
         // `$` was expanded when the inventory was read.
@@ -478,6 +501,10 @@ mod tests {
 
     /// `node` in a paragraph, rewritten; the paragraph's children.
     fn rewritten(node: Node) -> Vec<Node> {
+        rewritten_with(node, &[python()])
+    }
+
+    fn rewritten_with(node: Node, inventories: &[Loaded]) -> Vec<Node> {
         let mut nodes = vec![
             Paragraph {
                 children: vec![node],
@@ -485,7 +512,7 @@ mod tests {
             }
             .into(),
         ];
-        rewrite(&mut nodes, &[python()]);
+        rewrite(&mut nodes, inventories);
         match nodes.remove(0) {
             Node::Paragraph(p) => p.children,
             other => panic!("{other:?}"),
@@ -579,6 +606,20 @@ mod tests {
     }
 
     #[test]
+    fn role_node_of_a_covered_domain_resolves() {
+        let got = rewritten_with(role("rs:fn", "~mycrate::f"), &[rust()]);
+        assert_eq!(
+            got,
+            [Link {
+                url: "https://rs.test/f.html#$".into(),
+                children: vec![code("f")],
+                ..Link::default()
+            }
+            .into()]
+        );
+    }
+
+    #[test]
     fn unresolved_role_node_becomes_pending() {
         let got = rewritten(role("py:class", "nowhere.Thing"));
         assert_eq!(
@@ -611,8 +652,11 @@ mod tests {
     fn miss_is_left_alone() {
         let node = pending("py", "func", "nowhere", false, "nowhere()");
         assert_eq!(rewritten(node.clone()), [node]);
-        // Role nodes of roles not declared are not touched.
+        // Role nodes of roles not declared are not touched: other
+        // plugins' roles, and domains no inventory holds.
         let other = role("kbd", "Ctrl+C");
+        assert_eq!(rewritten(other.clone()), [other]);
+        let other = role("cpp:func", "f");
         assert_eq!(rewritten(other.clone()), [other]);
     }
 }

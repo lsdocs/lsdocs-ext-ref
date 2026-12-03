@@ -44,6 +44,7 @@ pub fn plugin() -> Plugin {
     let state: Shared = Arc::default();
     let loader_state = state.clone();
     let key_state = state.clone();
+    let syntax_state = state.clone();
     Plugin::new("ext-ref", env!("CARGO_PKG_VERSION"))
         .settings(move |config| {
             let loaded = settings::loader(config)?;
@@ -59,12 +60,20 @@ pub fn plugin() -> Plugin {
             }
             Ok(loaded)
         })
-        .syntax(|_: &Setup| Syntax {
-            roles: roles::declared_roles()
-                .into_iter()
-                .map(|name| RoleSyntax { name })
-                .collect(),
-            ..Syntax::default()
+        // The domains of the inventories (known by now: the settings
+        // loader ran first).
+        .syntax(move |_: &Setup| {
+            let inventories = syntax_state
+                .lock()
+                .map(|s| s.inventories.clone())
+                .unwrap_or_default();
+            Syntax {
+                roles: roles::declared_roles(&inventories)
+                    .into_iter()
+                    .map(|name| RoleSyntax { name })
+                    .collect(),
+                ..Syntax::default()
+            }
         })
         // New inventory contents must not reuse cached results.
         .cache_key(move |_: &Setup| key_state.lock().ok().map(|s| s.digest.clone()))
@@ -240,16 +249,14 @@ mod tests {
     }
 
     #[test]
-    fn declares_the_domain_roles() {
-        let root = project("syntax", "");
+    fn declares_the_domains_of_its_inventories() {
+        let root = project("syntax", LOCAL);
+        write_inventory(&root.join("inv/other.inv"), "other.f");
         let plugin = plugin();
         let caps = plugin.capabilities_for(&setup(&plugin, &root));
         let _ = std::fs::remove_dir_all(&root);
         let roles: Vec<_> = caps.syntax.roles.iter().map(|r| r.name.as_str()).collect();
-        assert!(
-            roles.contains(&"py:func") && roles.contains(&"std:ref"),
-            "{roles:?}"
-        );
+        assert_eq!(roles, ["std:ref", "std:doc", "std:term", "py:*"]);
         let transform = caps.transform.unwrap();
         assert_eq!(transform.nodes, ["pending_reference", "custom:role"]);
     }

@@ -1,6 +1,13 @@
-//! Which inventory object types each role takes: Sphinx's tables (the
-//! `object_types` of its domains, read the other way round), plus the
-//! compatibility entries intersphinx adds.
+//! The roles the plugin declares, and which inventory object types a role
+//! takes.
+//!
+//! The plugin declares a domain pattern (`py:*`) for each domain its
+//! inventories hold, so any role of such a domain parses. Sphinx's tables
+//! (the `object_types` of its domains, read the other way round, plus the
+//! compatibility entries intersphinx adds) narrow what its roles match;
+//! any other role matches an entry of its domain by name alone.
+
+use crate::resolve::Loaded;
 
 /// Every Python object type.
 const PY_ALL: &[&str] = &[
@@ -64,6 +71,9 @@ const TABLE: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("cpp", "concept", &["concept"]),
+    // Not Sphinx's: lsdocs' apidoc documents namespaces.
+    ("c", "namespace", &["namespace"]),
+    ("cpp", "namespace", &["namespace"]),
     // JavaScript
     ("js", "func", &["function", "class"]),
     ("js", "meth", &["method"]),
@@ -87,53 +97,111 @@ const TABLE: &[(&str, &str, &[&str])] = &[
     ("std", "token", &["token"]),
 ];
 
-/// The object types `domain:role` takes: Sphinx's table, else the role's
-/// own name. `any` takes every type, so it is not listed here (see
-/// [`crate::resolve::resolve`]).
-pub fn objtypes<'a>(domain: &str, role: &'a str) -> Vec<&'a str> {
+/// The object types `domain:role` takes, if Sphinx's table narrows them;
+/// `None` takes any type of the domain. (`any` takes every domain too: see
+/// [`crate::resolve::resolve`].)
+pub fn objtypes(domain: &str, role: &str) -> Option<&'static [&'static str]> {
     TABLE
         .iter()
         .find(|(d, r, _)| *d == domain && *r == role)
-        .map_or_else(|| vec![role], |(_, _, types)| types.to_vec())
+        .map(|(_, _, types)| *types)
 }
 
-/// The roles the plugin declares as syntax, `<domain>:<role>`: every role
-/// of the table, except the `std` ones `sphinx-addons` owns. `std:ref`,
-/// `std:doc` and `std:term` are declared, so a project without
-/// `sphinx-addons` can still write them.
-pub fn declared_roles() -> Vec<String> {
-    TABLE
+/// The roles the plugin declares as syntax: `std:ref`, `std:doc` and
+/// `std:term` (so a project without `sphinx-addons` can write them), then
+/// `<domain>:*` for each other domain the inventories hold, sorted. `std`
+/// gets no pattern: its other roles are `sphinx-addons`'. A role another
+/// plugin declares by name (apidoc's `py:func`) wins over a pattern.
+pub fn declared_roles(inventories: &[Loaded]) -> Vec<String> {
+    let domains: std::collections::BTreeSet<&str> = inventories
         .iter()
-        .filter(|(d, r, _)| *d != "std" || matches!(*r, "ref" | "doc" | "term"))
-        .map(|(d, r, _)| format!("{d}:{r}"))
+        .flat_map(|(_, _, inv)| inv.entries.iter().map(|e| e.domain.as_str()))
+        .filter(|d| *d != "std")
+        .collect();
+    ["std:ref", "std:doc", "std:term"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(domains.into_iter().map(|d| format!("{d}:*")))
         .collect()
+}
+
+/// Whether the declarations cover the role `name`: by name, or by a
+/// domain pattern.
+pub fn covers(declared: &[String], name: &str) -> bool {
+    declared.iter().any(|d| {
+        d == name
+            || d.strip_suffix(":*").is_some_and(|domain| {
+                name.strip_prefix(domain)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .is_some_and(|role| !role.is_empty())
+            })
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use super::*;
+    use crate::inventory::{Entry, Inventory};
+    use crate::settings::Source;
 
     #[test]
-    fn unknown_roles_take_their_own_name() {
-        assert_eq!(objtypes("py", "func"), ["function"]);
-        assert_eq!(objtypes("rust", "fn"), ["fn"]);
+    fn known_roles_narrow_the_types() {
+        assert_eq!(objtypes("py", "func"), Some(&["function"][..]));
+        assert_eq!(objtypes("cpp", "namespace"), Some(&["namespace"][..]));
+        assert_eq!(objtypes("c", "namespace"), Some(&["namespace"][..]));
     }
 
     #[test]
-    fn declared_roles_leave_sphinx_addons_its_std_roles() {
-        let roles = declared_roles();
-        for role in [
-            "py:func",
-            "cpp:class",
-            "js:mod",
-            "std:ref",
-            "std:doc",
-            "std:term",
-        ] {
-            assert!(roles.iter().any(|r| r == role), "{role} missing");
-        }
-        for role in ["std:option", "std:envvar", "std:numref"] {
-            assert!(!roles.iter().any(|r| r == role), "{role} declared");
-        }
+    fn other_roles_take_any_type() {
+        assert_eq!(objtypes("rs", "fn"), None);
+        assert_eq!(objtypes("py", "nonsense"), None);
+    }
+
+    fn loaded(domains: &[&str]) -> Loaded {
+        let entries = domains
+            .iter()
+            .map(|d| Entry {
+                name: "x".into(),
+                domain: (*d).into(),
+                objtype: "function".into(),
+                priority: 1,
+                uri: "x.html".into(),
+                dispname: None,
+            })
+            .collect();
+        (
+            "i".into(),
+            Source {
+                url: "https://i.test/".into(),
+                inventory: None,
+            },
+            Inventory {
+                entries,
+                ..Inventory::default()
+            },
+        )
+    }
+
+    #[test]
+    fn declared_roles_follow_the_inventories() {
+        assert_eq!(declared_roles(&[]), ["std:ref", "std:doc", "std:term"]);
+        let invs = [loaded(&["py", "std", "py"]), loaded(&["rs"])];
+        assert_eq!(
+            declared_roles(&invs),
+            ["std:ref", "std:doc", "std:term", "py:*", "rs:*"]
+        );
+    }
+
+    #[test]
+    fn patterns_cover_their_domain() {
+        let declared = ["std:ref".to_owned(), "py:*".to_owned()];
+        assert!(covers(&declared, "std:ref"));
+        assert!(covers(&declared, "py:func"));
+        assert!(!covers(&declared, "std:doc"));
+        assert!(!covers(&declared, "cpp:func"));
+        assert!(!covers(&declared, "py:"));
+        assert!(!covers(&declared, "kbd"));
     }
 }
