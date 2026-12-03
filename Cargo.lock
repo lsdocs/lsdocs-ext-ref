@@ -181,14 +181,13 @@ dependencies = [
  "lsdocs-plugin-sdk",
  "serde",
  "serde_json",
- "toml",
  "ureq",
 ]
 
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#037e4b09590c58db946b2a78840a76588d7aedb0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#fb191c3c81fa24b1f6c06116e1b00e20ccc92ae1"
 dependencies = [
  "lsdocs-protocol",
  "lsdocs-rpc",
@@ -213,7 +212,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#037e4b09590c58db946b2a78840a76588d7aedb0"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#fb191c3c81fa24b1f6c06116e1b00e20ccc92ae1"
 dependencies = [
  "bytes",
  "futures-util",
