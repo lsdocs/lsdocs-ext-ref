@@ -84,9 +84,18 @@ fn download(
     let cache = root
         .join(".lsdocs-cache/ext-ref")
         .join(format!("{name}.inv"));
-    // The cached copy, if readable, and when it was written.
+    // The cached copy, if readable, and when it was written. One that is
+    // not an inventory is deleted, whatever the download does next.
     let cached = std::fs::read(&cache).ok().and_then(|bytes| {
-        let inv = inventory::parse(&bytes).ok()?;
+        let Ok(inv) = inventory::parse(&bytes) else {
+            if let Err(e) = std::fs::remove_file(&cache) {
+                warnings.push(format!(
+                    "inventory `{name}`: cannot delete the unreadable {}: {e}",
+                    cache.display()
+                ));
+            }
+            return None;
+        };
         let written = std::fs::metadata(&cache).and_then(|m| m.modified()).ok()?;
         Some((inv, written))
     });
@@ -454,25 +463,29 @@ Connection: close
     }
 
     #[test]
-    fn corrupt_cached_inventory_warns_and_is_empty() {
+    fn unreadable_cached_inventory_is_deleted_and_fetched_again() {
         let root = temp("corrupt-cache");
         let now = SystemTime::now();
-        cache(&root, "other", b"garbage", now, DAY);
+        // Fresh, but unreadable: fetched again, and deleted though the
+        // download fails.
+        let path = cache(&root, "other", b"garbage", now, DAY);
         let (calls, fetch) = fake(Err("offline".into()));
         let (got, warnings) = load("other", &web(), &root, &Settings::default(), &*fetch, now);
         assert!(got.entries.is_empty());
-        // A fresh but unreadable copy is fetched again.
         assert_eq!(calls.calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             warnings,
             ["inventory `other`: download failed (offline); its references will not resolve"]
         );
+        assert!(!path.exists(), "the unreadable copy is still cached");
 
-        // And replaced when the download works.
+        // When the download works, the new copy replaces it.
+        cache(&root, "other", b"garbage", now, 6 * DAY);
         let (_, fetch) = fake(Ok(inv("new.f")));
         let (got, warnings) = load("other", &web(), &root, &Settings::default(), &*fetch, now);
         assert_eq!(names(&got), ["new.f"]);
         assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), inv("new.f"));
     }
 
     #[test]
