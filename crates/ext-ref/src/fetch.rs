@@ -81,9 +81,7 @@ fn download(
     now: SystemTime,
     warnings: &mut Vec<String>,
 ) -> Inventory {
-    let cache = root
-        .join(".lsdocs-cache/ext-ref")
-        .join(format!("{name}.inv"));
+    let cache = cache_file(root, name);
     // The cached copy, if readable, and when it was written. One that is
     // not an inventory is deleted, whatever the download does next.
     let cached = std::fs::read(&cache).ok().and_then(|bytes| {
@@ -160,6 +158,24 @@ fn date(t: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// Where the inventory named `name` is cached: a file in
+/// `.lsdocs-cache/ext-ref/`, named after it with anything but letters,
+/// digits, `.`, `-` and `_` replaced by `_`.
+fn cache_file(root: &Path, name: &str) -> std::path::PathBuf {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    root.join(".lsdocs-cache/ext-ref")
+        .join(format!("{safe}.inv"))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -169,6 +185,16 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn cache_files_stay_in_the_cache_directory() {
+        let root = Path::new("proj");
+        let dir = root.join(".lsdocs-cache/ext-ref");
+        assert_eq!(cache_file(root, "python"), dir.join("python.inv"));
+        // No way out, and no characters Windows refuses.
+        assert_eq!(cache_file(root, "../x"), dir.join(".._x.inv"));
+        assert_eq!(cache_file(root, "a:b/c"), dir.join("a_b_c.inv"));
+    }
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 

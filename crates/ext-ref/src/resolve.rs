@@ -110,8 +110,10 @@ pub fn resolve(r: &Ref, inventories: &Inventories) -> Option<(String, Option<Str
                 .filter_map(|&i| inv.entries.get(i))
                 .filter(|e| matches(e, &name))
                 .min_by_key(|e| e.priority);
-            if let Some(e) = best {
-                return Some((join(&source.url, &e.uri), e.dispname.clone()));
+            if let Some(e) = best
+                && let Some(url) = join(&source.url, &e.uri)
+            {
+                return Some((url, e.dispname.clone()));
             }
         }
     }
@@ -146,13 +148,15 @@ fn separator(domain: &str) -> &'static str {
     }
 }
 
-/// An entry's URI against the inventory's base URL (an absolute URI is
-/// kept as it is).
-fn join(base: &str, uri: &str) -> String {
+/// An entry's URI against the inventory's base URL. An absolute URI is
+/// kept as it is if it is a web URL (`http`, `https`); any other scheme
+/// (`javascript:`) is refused.
+fn join(base: &str, uri: &str) -> Option<String> {
     if uri.contains("://") {
-        uri.to_owned()
+        let lower = uri.to_ascii_lowercase();
+        (lower.starts_with("http://") || lower.starts_with("https://")).then(|| uri.to_owned())
     } else {
-        format!("{}/{uri}", base.trim_end_matches('/'))
+        Some(format!("{}/{uri}", base.trim_end_matches('/')))
     }
 }
 
@@ -168,8 +172,10 @@ fn rewrite_in(nodes: &mut [Node], inventories: &Inventories, declared: &[String]
             *node = Node::PendingReference(pending);
         }
         if let Node::PendingReference(p) = node {
-            if let Some(link) = link(p, inventories) {
-                *node = link;
+            match link(p, inventories) {
+                Some(link) => *node = link,
+                // Left for another resolver; what it holds may resolve.
+                None => rewrite_in(&mut p.children, inventories, declared),
             }
             continue;
         }
@@ -626,6 +632,39 @@ mod tests {
             Node::Paragraph(p) => p.children,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn only_web_urls_are_taken_as_they_are() {
+        let invs = Inventories::new(vec![inv(
+            "o",
+            "https://o.test/",
+            vec![
+                entry("good", "py:function", 1, "https://cdn.test/g.html", None),
+                entry("bad", "py:function", 1, "javascript:alert(1)//://x", None),
+            ],
+        )]);
+        assert_eq!(
+            url(resolve(&r("py", "func", "good"), &invs)),
+            "https://cdn.test/g.html"
+        );
+        assert_eq!(resolve(&r("py", "func", "bad"), &invs), None);
+    }
+
+    #[test]
+    fn references_inside_an_unresolved_one_are_resolved() {
+        let outer = PendingReference {
+            domain: "py".into(),
+            role: "func".into(),
+            target: "nowhere".into(),
+            children: vec![role("py:func", "os.path.join")],
+            ..PendingReference::default()
+        };
+        let got = rewritten_with(outer.into(), &[python()]);
+        let Node::PendingReference(p) = &got[0] else {
+            panic!("{got:?}")
+        };
+        assert!(matches!(p.children[0], Node::Link(_)), "{got:?}");
     }
 
     fn link(url: &str, children: Vec<Node>) -> Node {

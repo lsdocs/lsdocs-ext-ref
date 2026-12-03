@@ -35,9 +35,18 @@ pub struct Inventory {
     pub skipped: usize,
 }
 
+/// The most an inventory may hold decompressed (Python's holds a few
+/// MiB).
+const MAX_SIZE: u64 = 256 << 20;
+
 /// Reads an inventory. A bad header or compressed stream is an error; a
 /// line that is not an entry is skipped and counted in `skipped`.
 pub fn parse(bytes: &[u8]) -> Result<Inventory, String> {
+    parse_limited(bytes, MAX_SIZE)
+}
+
+/// [`parse`], refusing more than `limit` bytes of decompressed data.
+fn parse_limited(bytes: &[u8], limit: u64) -> Result<Inventory, String> {
     use std::io::Read as _;
 
     let mut rest = bytes;
@@ -64,10 +73,17 @@ pub fn parse(bytes: &[u8]) -> Result<Inventory, String> {
         return Err(format!("unknown inventory compression: {note:?}"));
     }
 
-    let mut text = String::new();
+    let mut data = Vec::new();
     flate2::read::ZlibDecoder::new(rest)
-        .read_to_string(&mut text)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut data)
         .map_err(|e| format!("bad inventory data: {e}"))?;
+    if data.len() as u64 > limit {
+        return Err(format!(
+            "inventory too large: over {limit} bytes decompressed"
+        ));
+    }
+    let text = String::from_utf8(data).map_err(|e| format!("bad inventory data: {e}"))?;
 
     let mut inv = Inventory {
         project,
@@ -138,6 +154,18 @@ pub fn write(inv: &Inventory) -> Vec<u8> {
 
     let mut body = String::new();
     for e in &inv.entries {
+        // One line per entry: whitespace in names collapsed, spaces in
+        // the URI (`my page.html`) encoded.
+        let name = e.name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let e = &Entry {
+            name,
+            uri: e.uri.split_whitespace().collect::<Vec<_>>().join("%20"),
+            dispname: e
+                .dispname
+                .as_ref()
+                .map(|d| d.split_whitespace().collect::<Vec<_>>().join(" ")),
+            ..e.clone()
+        };
         let uri = match e.uri.split_once('#') {
             Some((page, anchor)) if !e.name.is_empty() && anchor.ends_with(&e.name) => {
                 format!("{page}#{}$", &anchor[..anchor.len() - e.name.len()])
@@ -197,6 +225,50 @@ mod tests {
             uri: uri.into(),
             dispname: disp.map(Into::into),
         }
+    }
+
+    #[test]
+    fn writer_keeps_each_entry_on_one_line() {
+        // A newline would end the entry early; a space in the URI would
+        // be read as the start of the display name.
+        let inv = Inventory {
+            entries: vec![entry(
+                "my
+label",
+                "std:label",
+                -1,
+                "my page.html#x",
+                Some(
+                    "Two
+lines",
+                ),
+            )],
+            ..Inventory::default()
+        };
+        let back = parse(&write(&inv)).unwrap();
+        assert_eq!(back.skipped, 0);
+        assert_eq!(
+            back.entries,
+            [entry(
+                "my label",
+                "std:label",
+                -1,
+                "my%20page.html#x",
+                Some("Two lines")
+            )]
+        );
+    }
+
+    #[test]
+    fn decompressed_size_is_limited() {
+        let inv = Inventory {
+            entries: vec![entry("a", "py:function", 1, "a.html", None); 50],
+            ..Inventory::default()
+        };
+        let bytes = write(&inv);
+        assert!(parse_limited(&bytes, 1 << 20).is_ok());
+        let err = parse_limited(&bytes, 100).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
     }
 
     const HEADER: &str = "# Sphinx inventory version 2\n# Project: P\n# Version: 1\n\
