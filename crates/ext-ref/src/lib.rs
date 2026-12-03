@@ -5,8 +5,10 @@
 //! At `initialize`, the settings loader also reads every inventory (from
 //! disk, the cache or the network: see [`fetch`]); the transformer
 //! resolves pending references and role nodes against them (see
-//! [`resolve`]).
+//! [`resolve`]). Exporting, its collect pass gathers each document's
+//! objects, and `objects.inv` is written after rendering (see [`export`]).
 
+pub mod export;
 pub mod fetch;
 pub mod inventory;
 pub mod resolve;
@@ -18,9 +20,14 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use lsdocs_plugin_sdk::protocol::{
-    RenderTransformEachParams, RenderTransformEachResult, RoleSyntax, Syntax,
+    OutputFile, ParseTransformAllResult, ParseTransformEachParams, ParseTransformEachResult,
+    RenderTransformAllParams, RenderTransformAllResult, RenderTransformEachParams,
+    RenderTransformEachResult, RoleSyntax, Syntax,
 };
-use lsdocs_plugin_sdk::{Context, Plugin, PluginError, PluginResult, Setup, Transformer};
+use lsdocs_plugin_sdk::{
+    Context, OutputFiles, Plugin, PluginError, PluginResult, Setup, Transformer,
+};
+use serde_json::Value;
 
 use crate::resolve::Loaded;
 use crate::settings::Settings;
@@ -34,6 +41,10 @@ struct State {
     warnings: Vec<String>,
     /// A digest of the settings and the inventories (the cache key).
     digest: String,
+    /// Whether to write this project's `objects.inv`.
+    export: bool,
+    /// What the collect pass gathered (see [`export::collect`]).
+    collected: Value,
 }
 
 /// The state the builder's closures and the transformer share.
@@ -77,7 +88,10 @@ pub fn plugin() -> Plugin {
         })
         // New inventory contents must not reuse cached results.
         .cache_key(move |_: &Setup| key_state.lock().ok().map(|s| s.digest.clone()))
-        .transformer(ExtRef { state })
+        .transformer(ExtRef {
+            state: state.clone(),
+        })
+        .output_files(Export { state })
 }
 
 /// Reads every inventory of `settings`.
@@ -104,6 +118,8 @@ fn load(settings: &Settings, root: &Path, fetch: &fetch::Fetch) -> State {
         inventories: Arc::new(inventories),
         warnings,
         digest,
+        export: settings.export,
+        collected: Value::Null,
     }
 }
 
@@ -119,9 +135,49 @@ struct ExtRef {
     state: Shared,
 }
 
+impl ExtRef {
+    fn exporting(&self) -> bool {
+        self.state.lock().is_ok_and(|s| s.export)
+    }
+}
+
 impl Transformer for ExtRef {
+    const READS: bool = true;
+
     fn nodes(&self) -> Vec<String> {
-        vec!["pending_reference".into(), "custom:role".into()]
+        if self.exporting() {
+            // Every document has a page, so an entry.
+            Vec::new()
+        } else {
+            vec!["pending_reference".into(), "custom:role".into()]
+        }
+    }
+
+    async fn read(
+        &self,
+        params: ParseTransformEachParams,
+        _ctx: &Context,
+    ) -> PluginResult<ParseTransformEachResult> {
+        let data = if self.exporting() {
+            export::collect(&params.document)
+        } else {
+            Value::Null
+        };
+        Ok(ParseTransformEachResult {
+            data,
+            ..ParseTransformEachResult::default()
+        })
+    }
+
+    async fn conclude(
+        &self,
+        collected: &Value,
+        _ctx: &Context,
+    ) -> PluginResult<ParseTransformAllResult> {
+        if let Ok(mut state) = self.state.lock() {
+            state.collected = collected.clone();
+        }
+        Ok(ParseTransformAllResult::default())
     }
 
     async fn apply(
@@ -152,15 +208,59 @@ impl Transformer for ExtRef {
     }
 }
 
+/// Writes `objects.inv` after rendering.
+struct Export {
+    state: Shared,
+}
+
+impl OutputFiles for Export {
+    async fn files(
+        &self,
+        params: RenderTransformAllParams,
+        ctx: &Context,
+    ) -> PluginResult<RenderTransformAllResult> {
+        let (export, collected) = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| PluginError::new("ext-ref: the collected objects were lost"))?;
+            (state.export, state.collected.clone())
+        };
+        if !export {
+            return Ok(RenderTransformAllResult::default());
+        }
+        let project = ctx.project();
+        let inv = export::inventory(
+            project.name.as_deref().unwrap_or_default(),
+            project.version.as_deref().unwrap_or_default(),
+            &collected,
+            &params.pages,
+        );
+        Ok(RenderTransformAllResult {
+            files: vec![OutputFile {
+                path: "objects.inv".into(),
+                output: inventory::write(&inv),
+            }],
+            ..RenderTransformAllResult::default()
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
     use crate::inventory::{Entry, Inventory};
-    use lsdocs_plugin_sdk::doctree::{Document, Link, Node, PendingReference, text};
-    use lsdocs_plugin_sdk::protocol::{ConfigInfo, InitializeParams, LogLevel};
+    use lsdocs_plugin_sdk::doctree::{
+        Document, Link, Node, ObjectTarget, Paragraph, PendingReference, text,
+    };
+    use lsdocs_plugin_sdk::protocol::{
+        ConfigInfo, InitializeParams, LogLevel, OutputFile, RenderCapability,
+        RenderTransformAllParams, RenderedPage,
+    };
     use lsdocs_plugin_sdk::{BoxFuture, Event, EventSink, testing};
+    use serde_json::json;
     use std::path::PathBuf;
 
     /// A project in a fresh directory, with an `ext-ref` instance named
@@ -257,6 +357,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let roles: Vec<_> = caps.syntax.roles.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(roles, ["std:ref", "std:doc", "std:term", "py:*"]);
+    }
+
+    #[test]
+    fn without_export_only_references_are_transformed() {
+        let root = project(
+            "no-export-nodes",
+            "export = false
+",
+        );
+        let plugin = plugin();
+        let caps = plugin.capabilities_for(&setup(&plugin, &root));
+        let _ = std::fs::remove_dir_all(&root);
         let transform = caps.transform.unwrap();
         assert_eq!(transform.nodes, ["pending_reference", "custom:role"]);
     }
@@ -274,6 +386,158 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(a, a_again);
         assert_ne!(a, b);
+    }
+
+    fn with_project(mut setup: Setup) -> Setup {
+        setup.params.project.name = Some("My Project".into());
+        setup.params.project.version = Some("2.1".into());
+        // Not the project's name.
+        setup.params.site.title = Some("My Docs".into());
+        setup
+    }
+
+    /// Two documents: `index.md` (title "Home", a label `Intro` shown as
+    /// "Introduction") and `guide.md` (title "Guide", `pkg.f`).
+    fn two_documents() -> Vec<Document> {
+        let mut index = Document::new("index.md");
+        index.metadata.insert("title".into(), json!("Home"));
+        index.children.push(
+            ObjectTarget {
+                id: "intro".into(),
+                domain: "std".into(),
+                kind: "label".into(),
+                name: "Intro".into(),
+                display: Some("Introduction".into()),
+                ..ObjectTarget::default()
+            }
+            .into(),
+        );
+        let mut guide = Document::new("guide.md");
+        guide.metadata.insert("title".into(), json!("Guide"));
+        guide.children.push(
+            Paragraph {
+                children: vec![
+                    ObjectTarget {
+                        id: "pkg-f".into(),
+                        domain: "py".into(),
+                        kind: "function".into(),
+                        name: "pkg.f".into(),
+                        ..ObjectTarget::default()
+                    }
+                    .into(),
+                ],
+                ..Paragraph::default()
+            }
+            .into(),
+        );
+        // No page is rendered for this one.
+        let mut draft = Document::new("draft.md");
+        draft.children.push(
+            ObjectTarget {
+                id: "g".into(),
+                domain: "py".into(),
+                kind: "function".into(),
+                name: "pkg.g".into(),
+                ..ObjectTarget::default()
+            }
+            .into(),
+        );
+        vec![index, guide, draft]
+    }
+
+    fn page(source: &str, path: &str) -> RenderedPage {
+        RenderedPage {
+            source: source.into(),
+            path: path.into(),
+            ..RenderedPage::default()
+        }
+    }
+
+    /// Runs a build of [`two_documents`] with `settings`; the files the
+    /// plugin writes after rendering.
+    async fn export(tag: &str, settings: &str) -> Vec<OutputFile> {
+        let root = project(tag, settings);
+        let plugin = plugin();
+        let setup = with_project(setup(&plugin, &root));
+        let ctx = testing::context(&setup);
+        testing::run_transform_in(&plugin, &ctx, two_documents())
+            .await
+            .unwrap();
+        let params = RenderTransformAllParams {
+            format: "html".into(),
+            pages: vec![
+                page("guide.md", "guide.html"),
+                page("index.md", "index.html"),
+            ],
+        };
+        let result = plugin.render_all(params, &ctx).await.unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        result.files
+    }
+
+    #[tokio::test]
+    async fn export_writes_objects_and_documents() {
+        let files = export("export", "").await;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "objects.inv");
+        let inv = inventory::parse(&files[0].output).unwrap();
+        assert_eq!(inv.project, "My Project");
+        assert_eq!(inv.version, "2.1");
+        let found = |domain: &str, objtype: &str, name: &str| {
+            inv.entries
+                .iter()
+                .find(|e| e.domain == domain && e.objtype == objtype && e.name == name)
+                .unwrap_or_else(|| panic!("no {domain}:{objtype} {name} in {:#?}", inv.entries))
+                .clone()
+        };
+        let f = found("py", "function", "pkg.f");
+        assert_eq!(
+            (f.uri.as_str(), f.priority, f.dispname),
+            ("guide.html#pkg-f", 1, None)
+        );
+        // Labels are lower-cased, as Sphinx writes them.
+        let label = found("std", "label", "intro");
+        assert_eq!(label.uri, "index.html#intro");
+        assert_eq!(label.priority, -1);
+        assert_eq!(label.dispname.as_deref(), Some("Introduction"));
+        let doc = found("std", "doc", "guide");
+        assert_eq!((doc.uri.as_str(), doc.priority), ("guide.html", -1));
+        assert_eq!(doc.dispname.as_deref(), Some("Guide"));
+        assert_eq!(
+            found("std", "doc", "index").dispname.as_deref(),
+            Some("Home")
+        );
+        // A document with no page adds nothing.
+        assert!(
+            !inv.entries
+                .iter()
+                .any(|e| e.name.contains("draft") || e.name == "pkg.g")
+        );
+        assert_eq!(inv.entries.len(), 4, "{:#?}", inv.entries);
+    }
+
+    #[tokio::test]
+    async fn export_false_writes_nothing() {
+        assert!(export("no-export", "export = false\n").await.is_empty());
+    }
+
+    #[test]
+    fn capabilities_ask_for_render_all() {
+        let root = project("render-all", "");
+        let plugin = plugin();
+        let caps = plugin.capabilities_for(&setup(&plugin, &root));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            caps.render,
+            Some(RenderCapability {
+                formats: Vec::new(),
+                all: true
+            })
+        );
+        // Exporting, it collects from every document: each has a page.
+        let transform = caps.transform.unwrap();
+        assert!(transform.each);
+        assert!(transform.nodes.is_empty(), "{:?}", transform.nodes);
     }
 
     /// Records the log lines a plugin sends.
