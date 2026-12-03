@@ -28,6 +28,8 @@ their Sphinx inventories (`objects.inv`, version 2).
   its source without the extension. As Sphinx does, labels and terms
   are lower-cased and get priority -1, as do documents; other objects
   get 1. Documents without a page add nothing.
+  The inventory's project name and version are `[project]` `name` and
+  `version` in `lsdocs.toml` (empty when unset).
 - Put `ext-ref` after `apidoc` and `sphinx-addons` in the project's
   plugins: it takes every role node its declarations cover, including
   those a plugin declared by name (`py:func`), so it must see only what
@@ -43,8 +45,6 @@ their Sphinx inventories (`objects.inv`, version 2).
 - Unprefixed roles (`:func:` for `:py:func:`) are not declared; only
   `<domain>:<role>` (apidoc's `primary` option declares them for the
   domain it documents).
-- The exported inventory's version is empty, and its project name is
-  the site title (empty without one).
 - Exporting, ext-ref collects from every document, so changing any
   document re-runs its transform on all of them (the collected data
   feeds the cache keys).

@@ -66,7 +66,12 @@ pub fn collect(doc: &Document) -> Value {
 ///   extension, at `<page>`, priority -1, shown as its title.
 ///
 /// Entries follow the pages' order (sorted by source).
-pub fn inventory(project: &str, collected: &Value, pages: &[RenderedPage]) -> Inventory {
+pub fn inventory(
+    project: &str,
+    version: &str,
+    collected: &Value,
+    pages: &[RenderedPage],
+) -> Inventory {
     let by_source: HashMap<&str, Collected> = collected
         .as_object()
         .into_iter()
@@ -104,7 +109,7 @@ pub fn inventory(project: &str, collected: &Value, pages: &[RenderedPage]) -> In
     }
     Inventory {
         project: project.to_owned(),
-        version: String::new(),
+        version: version.to_owned(),
         entries,
         skipped: 0,
     }

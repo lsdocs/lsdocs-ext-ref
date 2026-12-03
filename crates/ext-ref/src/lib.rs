@@ -229,8 +229,13 @@ impl OutputFiles for Export {
         if !export {
             return Ok(RenderTransformAllResult::default());
         }
-        let project = ctx.site().title.clone().unwrap_or_default();
-        let inv = export::inventory(&project, &collected, &params.pages);
+        let project = ctx.project();
+        let inv = export::inventory(
+            project.name.as_deref().unwrap_or_default(),
+            project.version.as_deref().unwrap_or_default(),
+            &collected,
+            &params.pages,
+        );
         Ok(RenderTransformAllResult {
             files: vec![OutputFile {
                 path: "objects.inv".into(),
@@ -383,8 +388,11 @@ mod tests {
         assert_ne!(a, b);
     }
 
-    fn with_site(mut setup: Setup) -> Setup {
-        setup.params.site.title = Some("My Project".into());
+    fn with_project(mut setup: Setup) -> Setup {
+        setup.params.project.name = Some("My Project".into());
+        setup.params.project.version = Some("2.1".into());
+        // Not the project's name.
+        setup.params.site.title = Some("My Docs".into());
         setup
     }
 
@@ -450,7 +458,7 @@ mod tests {
     async fn export(tag: &str, settings: &str) -> Vec<OutputFile> {
         let root = project(tag, settings);
         let plugin = plugin();
-        let setup = with_site(setup(&plugin, &root));
+        let setup = with_project(setup(&plugin, &root));
         let ctx = testing::context(&setup);
         testing::run_transform_in(&plugin, &ctx, two_documents())
             .await
@@ -474,7 +482,7 @@ mod tests {
         assert_eq!(files[0].path, "objects.inv");
         let inv = inventory::parse(&files[0].output).unwrap();
         assert_eq!(inv.project, "My Project");
-        assert_eq!(inv.version, "");
+        assert_eq!(inv.version, "2.1");
         let found = |domain: &str, objtype: &str, name: &str| {
             inv.entries
                 .iter()
