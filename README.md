@@ -4,23 +4,43 @@ Part of [lsdocs](https://github.com/lsdocs), a documentation processor
 built on an LSP-style protocol, whose parsers, transformers and renderers
 are plugins.
 
-`crates/ext-ref` (`lsdocs-ext-ref`): reads and writes Sphinx inventories
-(`objects.inv`, version 2), so references can link to objects of other
-projects (Sphinx's or lsdocs') and other projects can link to this one.
-So far it holds the inventory format (`inventory`), the settings
-(`settings`) and reading inventories (`fetch`): local files, and downloads
-cached in `.lsdocs-cache/ext-ref/` for `refresh_days`. A failed download
-falls back to a stale cached copy, else to no inventory, with a warning;
-it never fails a build.
+`crates/ext-ref` (`lsdocs-ext-ref`, builtin `ext-ref` to come): links
+references to objects of other projects (Sphinx's or lsdocs') through
+their Sphinx inventories (`objects.inv`, version 2).
+
+- `inventory`: reading and writing the format.
+- `settings` and `fetch`: the inventories named in the settings, read
+  from disk, or downloaded and cached in `.lsdocs-cache/ext-ref/` for
+  `refresh_days`. A failed download falls back to a stale cached copy,
+  else to no inventory, with a warning; it never fails a build.
+- `roles` and `resolve`: the roles declared and the lookup. The plugin
+  declares `std:ref`, `std:doc`, `std:term` and a domain pattern
+  (`py:*`, `cpp:*`, ...) for each other domain its inventories hold, so
+  any role of those domains parses. Sphinx's tables narrow the object
+  types its roles take (`py:class` takes classes and exceptions); any
+  other role matches an entry of its domain by name. Pending references,
+  and role nodes the declarations cover, become links; a role node that
+  does not resolve becomes a pending reference for the host to report.
+- Put `ext-ref` after `apidoc` and `sphinx-addons` in the project's
+  plugins: it takes every role node its declarations cover, including
+  those a plugin declared by name (`py:func`), so it must see only what
+  they left.
 
 ## Known limitations
 
 - Only version 2 inventories are read (Sphinx has written version 2
   since 1.0); version 1 is an error.
+- Warnings from loading inventories are logged by the first transform of
+  a session; a build whose results all come from the cache does not
+  repeat them.
+- Unprefixed roles (`:func:` for `:py:func:`) are not declared; only
+  `<domain>:<role>` (apidoc's `primary` option declares them for the
+  domain it documents).
+- Domain patterns need parsers that support them (lsdocs-protocol#30).
 
 ## TODO
 
-- [ ] The `ext-ref` plugin: resolving references and exporting
-      `objects.inv`.
+- [ ] Exporting this project's `objects.inv`.
+- [ ] The `ext-ref` builtin in the lsdocs CLI.
 - [ ] The `ext-links` plugin (a port of Sphinx's extlinks).
 - [ ] Figures' first labels are missing from exported inventories (#1).
