@@ -20,6 +20,11 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+exceptions = [
+    # Mozilla's CA certificates, which ureq's rustls uses to check servers
+    # when downloading inventories: a permissive data license.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [licenses.private]
 # Workspace crates are `publish = false`; their own license is set in Cargo.toml.
