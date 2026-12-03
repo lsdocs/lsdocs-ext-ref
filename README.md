@@ -35,6 +35,22 @@ their Sphinx inventories (`objects.inv`, version 2).
   those a plugin declared by name (`py:func`), so it must see only what
   they left.
 
+`crates/ext-links` (`lsdocs-ext-links`, builtin `ext-links` to come): a
+port of Sphinx's `extlinks`. Each link in the settings is a role:
+
+```toml
+[links.issue]
+url = "https://github.com/me/project/issues/%s"
+caption = "#%s"
+```
+
+`` :issue:`12` `` (MyST: `` {issue}`12` ``) links to `.../issues/12`,
+showing `#12`; `` :issue:`this one <12>` `` shows `this one`. Without a
+`caption`, the URL is shown. A `url` without `%s` fails `initialize`.
+The roles are plain names (`issue`, not `std:issue`); if another plugin
+declares the same name, the one listed first in the project's plugins
+transforms it.
+
 ## Known limitations
 
 - Only version 2 inventories are read (Sphinx has written version 2
@@ -48,10 +64,14 @@ their Sphinx inventories (`objects.inv`, version 2).
 - Exporting, ext-ref collects from every document, so changing any
   document re-runs its transform on all of them (the collected data
   feeds the cache keys).
+- ext-links: a caption without `%s` is shown as is, for every target
+  (Sphinx 6 rejects it). An explicit title is plain text, as in Sphinx.
 - Domain patterns need parsers that support them (lsdocs-protocol#30).
 
 ## TODO
 
-- [ ] The `ext-ref` builtin in the lsdocs CLI.
-- [ ] The `ext-links` plugin (a port of Sphinx's extlinks).
+- [ ] The `ext-ref` and `ext-links` builtins in the lsdocs CLI.
+- [ ] Warn when an ext-links role has the name of a role another plugin
+  declares.
+- [ ] `[doxygen-tags]`: resolving references against Doxygen tag files.
 - [ ] Figures' first labels are missing from exported inventories (#1).
