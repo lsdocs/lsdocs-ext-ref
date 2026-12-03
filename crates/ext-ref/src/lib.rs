@@ -29,14 +29,14 @@ use lsdocs_plugin_sdk::{
 };
 use serde_json::Value;
 
-use crate::resolve::Loaded;
+use crate::resolve::Inventories;
 use crate::settings::Settings;
 
 /// What a session loaded at `initialize`.
 #[derive(Debug, Default)]
 struct State {
     /// The inventories, in settings order.
-    inventories: Arc<Vec<Loaded>>,
+    inventories: Arc<Inventories>,
     /// Warnings from loading them, not reported yet.
     warnings: Vec<String>,
     /// A digest of the settings and the inventories (the cache key).
@@ -79,9 +79,10 @@ pub fn plugin() -> Plugin {
                 .map(|s| s.inventories.clone())
                 .unwrap_or_default();
             Syntax {
-                roles: roles::declared_roles(&inventories)
-                    .into_iter()
-                    .map(|name| RoleSyntax { name })
+                roles: inventories
+                    .declared()
+                    .iter()
+                    .map(|name| RoleSyntax { name: name.clone() })
                     .collect(),
                 ..Syntax::default()
             }
@@ -115,7 +116,7 @@ fn load(settings: &Settings, root: &Path, fetch: &fetch::Fetch) -> State {
         )
     );
     State {
-        inventories: Arc::new(inventories),
+        inventories: Arc::new(Inventories::new(inventories)),
         warnings,
         digest,
         export: settings.export,
