@@ -20,9 +20,9 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use lsdocs_plugin_sdk::protocol::{
-    OutputFile, ParseTransformAllResult, ParseTransformEachParams, ParseTransformEachResult,
-    RenderTransformAllParams, RenderTransformAllResult, RenderTransformEachParams,
-    RenderTransformEachResult, RoleSyntax, Syntax,
+    Diagnostic, OutputFile, ParseTransformAllResult, ParseTransformEachParams,
+    ParseTransformEachResult, RenderTransformAllParams, RenderTransformAllResult,
+    RenderTransformEachParams, RenderTransformEachResult, RoleSyntax, Severity, Syntax,
 };
 use lsdocs_plugin_sdk::{
     Context, OutputFiles, Plugin, PluginError, PluginResult, Setup, Transformer,
@@ -184,22 +184,14 @@ impl Transformer for ExtRef {
     async fn apply(
         &self,
         params: RenderTransformEachParams,
-        ctx: &Context,
+        _ctx: &Context,
     ) -> PluginResult<RenderTransformEachResult> {
-        // The loading warnings, once per session.
-        let (inventories, warnings) = {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?;
-            (
-                state.inventories.clone(),
-                std::mem::take(&mut state.warnings),
-            )
-        };
-        for warning in warnings {
-            ctx.warn(warning).await;
-        }
+        let inventories = self
+            .state
+            .lock()
+            .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?
+            .inventories
+            .clone();
         let mut document = params.document;
         resolve::rewrite(&mut document.children, &inventories);
         Ok(RenderTransformEachResult {
@@ -220,15 +212,33 @@ impl OutputFiles for Export {
         params: RenderTransformAllParams,
         ctx: &Context,
     ) -> PluginResult<RenderTransformAllResult> {
-        let (export, collected) = {
+        let (export, collected, warnings) = {
             let state = self
                 .state
                 .lock()
                 .map_err(|_| PluginError::new("ext-ref: the collected objects were lost"))?;
-            (state.export, state.collected.clone())
+            (
+                state.export,
+                state.collected.clone(),
+                state.warnings.clone(),
+            )
         };
+        // The loading warnings, every build: this runs on every build,
+        // uncached, so `-W` counts them and cached builds show them.
+        let diagnostics = warnings
+            .into_iter()
+            .map(|message| Diagnostic {
+                severity: Severity::Warning,
+                message,
+                code: Some("inventory".into()),
+                ..Diagnostic::default()
+            })
+            .collect();
         if !export {
-            return Ok(RenderTransformAllResult::default());
+            return Ok(RenderTransformAllResult {
+                diagnostics,
+                ..RenderTransformAllResult::default()
+            });
         }
         let project = ctx.project();
         let inv = export::inventory(
@@ -242,7 +252,7 @@ impl OutputFiles for Export {
                 path: "objects.inv".into(),
                 output: inventory::write(&inv),
             }],
-            ..RenderTransformAllResult::default()
+            diagnostics,
         })
     }
 }
@@ -258,7 +268,7 @@ mod tests {
     };
     use lsdocs_plugin_sdk::protocol::{
         ConfigInfo, InitializeParams, LogLevel, OutputFile, RenderCapability,
-        RenderTransformAllParams, RenderedPage,
+        RenderTransformAllParams, RenderedPage, Severity,
     };
     use lsdocs_plugin_sdk::{BoxFuture, Event, EventSink, testing};
     use serde_json::json;
@@ -555,31 +565,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loading_warnings_are_logged_once() {
+    async fn loading_warnings_are_diagnostics_of_every_build() {
+        // As diagnostics, `-W` counts them and a fully cached build still
+        // shows them; with `export = false` and no references too.
         let root = project(
             "warn",
-            "[sphinx-inventories.gone]\nurl = \"https://gone.test/\"\ninventory = \"missing.inv\"\n",
+            "export = false
+[sphinx-inventories.gone]
+url = \"https://gone.test/\"
+inventory = \"missing.inv\"
+",
         );
         let plugin = plugin();
         let setup = setup(&plugin, &root);
         let recorder = Arc::new(Recorder::default());
         let ctx = Context::new(recorder.clone(), &setup);
         let docs = vec![doc_with(pending("a")), Document::new("b.md")];
-        testing::run_transform_in(&plugin, &ctx, docs.clone())
-            .await
-            .unwrap();
         testing::run_transform_in(&plugin, &ctx, docs)
             .await
             .unwrap();
+        for _ in 0..2 {
+            let result = plugin
+                .render_all(
+                    RenderTransformAllParams {
+                        format: "html".into(),
+                        pages: Vec::new(),
+                    },
+                    &ctx,
+                )
+                .await
+                .unwrap();
+            assert!(result.files.is_empty());
+            assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+            let d = &result.diagnostics[0];
+            assert_eq!(d.severity, Severity::Warning);
+            assert!(
+                d.message
+                    .starts_with("inventory `gone`: cannot read missing.inv"),
+                "{d:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
+        // Not logged as well.
         let lines = recorder.0.lock().unwrap().clone();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert_eq!(lines[0].0, LogLevel::Warn);
-        assert!(
-            lines[0]
-                .1
-                .starts_with("inventory `gone`: cannot read missing.inv"),
-            "{lines:?}"
-        );
+        assert!(lines.is_empty(), "{lines:?}");
     }
 }

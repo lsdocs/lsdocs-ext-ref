@@ -4,7 +4,7 @@ Part of [lsdocs](https://github.com/lsdocs), a documentation processor
 built on an LSP-style protocol, whose parsers, transformers and renderers
 are plugins.
 
-`crates/ext-ref` (`lsdocs-ext-ref`, builtin `ext-ref` to come): links
+`crates/ext-ref` (`lsdocs-ext-ref`, builtin `ext-ref` in the lsdocs CLI): links
 references to objects of other projects (Sphinx's or lsdocs') through
 their Sphinx inventories (`objects.inv`, version 2).
 
@@ -12,9 +12,13 @@ their Sphinx inventories (`objects.inv`, version 2).
 - `settings` and `fetch`: the inventories named in the settings, read
   from disk, or downloaded and cached in `.lsdocs-cache/ext-ref/` for
   `refresh_days`. A failed download falls back to a stale cached copy,
-  else to no inventory, with a warning; it never fails a build.
+  else to no inventory, with a warning; it never fails a build. The
+  warnings are diagnostics of every build (so `-W` counts them).
+  Absolute URIs in an inventory are kept only if they are `http` or
+  `https` URLs.
 - `roles` and `resolve`: the roles declared and the lookup. The plugin
-  declares `std:ref`, `std:doc`, `std:term` and a domain pattern
+  declares `std:ref`, `std:doc`, `std:term` (written so; the short
+  `:ref:`, `:doc:` and `:term:` are sphinx-addons') and a domain pattern
   (`py:*`, `cpp:*`, ...) for each other domain its inventories hold, so
   any role of those domains parses. Sphinx's tables narrow the object
   types its roles take (`py:class` takes classes and exceptions); any
@@ -35,7 +39,7 @@ their Sphinx inventories (`objects.inv`, version 2).
   those a plugin declared by name (`py:func`), so it must see only what
   they left.
 
-`crates/ext-links` (`lsdocs-ext-links`, builtin `ext-links` to come): a
+`crates/ext-links` (`lsdocs-ext-links`, builtin `ext-links` in the lsdocs CLI): a
 port of Sphinx's `extlinks`. Each link in the settings is a role:
 
 ```toml
@@ -55,9 +59,10 @@ transforms it.
 
 - Only version 2 inventories are read (Sphinx has written version 2
   since 1.0); version 1 is an error.
-- Warnings from loading inventories are logged by the first transform of
-  a session; a build whose results all come from the cache does not
-  repeat them.
+- The project directory is taken to be the parent of the plugin's
+  `.config/` directory (the settings loader is not told the project's
+  root). `lsdocs build --no-cache` does not bypass the inventory cache:
+  delete `.lsdocs-cache/ext-ref/` to download again.
 - Unprefixed roles (`:func:` for `:py:func:`) are not declared; only
   `<domain>:<role>` (apidoc's `primary` option declares them for the
   domain it documents).
@@ -70,8 +75,8 @@ transforms it.
 
 ## TODO
 
-- [ ] The `ext-ref` and `ext-links` builtins in the lsdocs CLI.
 - [ ] Warn when an ext-links role has the name of a role another plugin
   declares.
 - [ ] `[doxygen-tags]`: resolving references against Doxygen tag files.
 - [ ] Figures' first labels are missing from exported inventories (#1).
+- [ ] `c`/`cpp` `expr` and `texpr` roles are taken as references (#15).
