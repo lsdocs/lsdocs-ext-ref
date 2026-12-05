@@ -17,10 +17,13 @@ their Sphinx inventories (`objects.inv`, version 2).
   Absolute URIs in an inventory are kept only if they are `http` or
   `https` URLs.
 - `roles` and `resolve`: the roles declared and the lookup. The plugin
-  declares `std:ref`, `std:doc`, `std:term` (written so; the short
-  `:ref:`, `:doc:` and `:term:` are sphinx-addons') and a domain pattern
+  declares the domain pattern `std:*` (written so: `:std:ref:`; the
+  short `:ref:`, `:doc:` and `:term:` are sphinx-addons') and one
   (`py:*`, `cpp:*`, ...) for each other domain its inventories hold, so
-  any role of those domains parses. Sphinx's tables narrow the object
+  any role of those domains parses. A role another plugin declares by
+  name wins over a pattern, so sphinx-addons' `std:ref`, `std:doc` and
+  `std:term` need no `overrides`; ext-ref still resolves the pending
+  references they leave. Sphinx's tables narrow the object
   types its roles take (`py:class` takes classes and exceptions); any
   other role matches an entry of its domain by name. Pending references,
   and role nodes the declarations cover, become links; a role node that

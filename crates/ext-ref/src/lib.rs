@@ -81,8 +81,9 @@ pub fn plugin() -> Plugin {
             }
             Ok(loaded)
         })
-        // The roles of the inventories' domains (known by now: the
-        // settings loader ran first), none of them an override.
+        // Domain patterns for `std` and the inventories' domains (known
+        // by now: the settings loader ran first), none of them an
+        // override: a role another plugin declares by name wins.
         .defines(move |_: &Setup| {
             let inventories = defines_state
                 .lock()
@@ -445,7 +446,7 @@ mod tests {
             .iter()
             .map(|r| r.syntax.name.as_str())
             .collect();
-        assert_eq!(roles, ["std:ref", "std:doc", "std:term", "py:*"]);
+        assert_eq!(roles, ["std:*", "py:*"]);
     }
 
     #[test]
@@ -776,9 +777,7 @@ inventory = \"missing.inv\"
             serde_json::to_value(&caps.defines).unwrap(),
             json!({
                 "roles": [
-                    { "name": "std:ref" },
-                    { "name": "std:doc" },
-                    { "name": "std:term" },
+                    { "name": "std:*" },
                     { "name": "py:*" },
                 ],
             })
