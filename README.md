@@ -39,8 +39,8 @@ their Sphinx inventories (`objects.inv`, version 2).
   those a plugin declared by name (`py:func`), so it must see only what
   they left. ext-ref's and ext-links' `apply` hooks are declared after
   sphinx-addons' hooks and transform-links' `apply`, so they run after
-  both whatever the order in the config: a label defined locally wins
-  over an inventory's.
+  both whatever the order in the config: with transform-links
+  configured, a label defined locally wins over an inventory's.
 - Hooks, all in stage `resolve` but `files`: `objects` (documents with an
   `object_target` or a `heading`) and `titles` (every document) collect
   for the export; `apply` (documents with a `pending_reference` or a
