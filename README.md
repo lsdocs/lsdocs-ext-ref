@@ -37,13 +37,15 @@ their Sphinx inventories (`objects.inv`, version 2).
 - Put `ext-ref` after `apidoc` and `sphinx-addons` in the project's
   plugins: it takes every role node its declarations cover, including
   those a plugin declared by name (`py:func`), so it must see only what
-  they left. (Its `apply` hook is declared after sphinx-addons' hooks,
-  so with sphinx-addons the order holds whatever the config says.)
+  they left. ext-ref's and ext-links' `apply` hooks are declared after
+  sphinx-addons' hooks and transform-links' `apply`, so they run after
+  both whatever the order in the config: a label defined locally wins
+  over an inventory's.
 - Hooks, all in stage `resolve` but `files`: `objects` (documents with an
   `object_target` or a `heading`) and `titles` (every document) collect
   for the export; `apply` (documents with a `pending_reference` or a
-  role node) resolves references, after `objects` and after
-  sphinx-addons; `files` (stage `assemble`) writes `objects.inv` and
+  role node) resolves references, after `objects`, sphinx-addons and
+  transform-links' `apply`; `files` (stage `assemble`) writes `objects.inv` and
   reports the loading warnings.
 
 `crates/ext-links` (`lsdocs-ext-links`, builtin `ext-links` in the lsdocs CLI): a
@@ -61,7 +63,8 @@ showing `#12`; `` :issue:`this one <12>` `` shows `this one`. Without a
 The roles are plain names (`issue`, not `std:issue`); if another plugin
 declares the same name, the one listed first in the project's plugins
 transforms it, except sphinx-addons, which always does (ext-links' hook
-is declared after sphinx-addons' hooks).
+is declared after sphinx-addons' hooks, and after transform-links'
+`apply`).
 
 ## Known limitations
 
@@ -82,16 +85,10 @@ is declared after sphinx-addons' hooks).
   kinds inside it (as transform-links and transform-toc do): a hook of
   another plugin that rewrites only inline nodes may run before or after
   it on a page.
-- `files` declares no `writes` (so it writes anything, as far as the
-  host knows): the SDK cannot declare a project hook that writes nothing.
-  It only orders it with the other `assemble` hooks.
-- ext-ref's and ext-links' hooks run before transform-links' whatever
-  the config's order: they write the links and pending references that
-  transform-links' `collect` reads. A label both defined locally and in
-  an inventory (`:ref:`) then links to the inventory's, and
-  transform-links sees the links they made (for titles taken from
-  headings and for backlinks). Under the transform API, listing
-  `transform-links` first ran it first.
+- ext-ref and ext-links run after sphinx-addons and transform-links
+  whatever the config's order (under the transform API, config order
+  decided). Listing ext-ref before transform-links no longer lets an
+  inventory's label win over a local one.
 - ext-links: a caption without `%s` is shown as is, for every target
   (Sphinx 6 rejects it). An explicit title is plain text, as in Sphinx.
 - Domain patterns need parsers that support them (lsdocs-protocol#30).

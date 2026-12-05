@@ -137,11 +137,15 @@ pub fn plugin() -> Plugin {
             //
             // `after`: it runs after `objects`, as the legacy collect pass
             // ran before it: it rewrites the inline content of headings,
-            // whose text `objects` reads. And after sphinx-addons, as the
+            // whose text `objects` reads. After sphinx-addons, as the
             // README asks: it must see only the role nodes sphinx-addons
             // left, and resolve the pending references sphinx-addons
-            // makes. Data flow alone would put it first: sphinx-addons'
-            // `collect` reads the role nodes this rewrites.
+            // makes. And after transform-links' `apply`, the order of the
+            // usual configuration: local labels win over inventories, and
+            // transform-links collects headings before this rewrites them.
+            // Data flow alone would put it before both: sphinx-addons'
+            // `collect` reads the role nodes this rewrites, and
+            // transform-links' `collect` the links it writes.
             Hook::document("apply", Stage::Resolve)
                 .reads_nodes([Kind::PendingReference])
                 .reads_custom(&["role"])
@@ -154,18 +158,19 @@ pub fn plugin() -> Plugin {
                 ])
                 .writes_custom(&["role"])
                 .after("ext-ref/objects")
-                .after("sphinx-addons/*"),
+                .after("sphinx-addons/*")
+                .after("transform-links/apply"),
             Apply {
                 state: state.clone(),
             },
         )
         .hook(
-            // Writes no export or document, only files (a project hook's
-            // `writes` cannot be declared empty).
+            // Writes no export or document, only files.
             Hook::project("files", Stage::Assemble)
                 .reads_export(&PAGES)
                 .reads_export(&OBJECTS)
-                .reads_export(&TITLES),
+                .reads_export(&TITLES)
+                .writes_nothing(),
             Files { state },
         )
 }
@@ -748,7 +753,11 @@ inventory = \"missing.inv\"
                         { "node": "inline_code" },
                         { "node": "custom:role" },
                     ],
-                    "after": ["ext-ref/objects", "sphinx-addons/*"],
+                    "after": [
+                        "ext-ref/objects",
+                        "sphinx-addons/*",
+                        "transform-links/apply",
+                    ],
                 },
                 {
                     "id": "files",
@@ -759,6 +768,7 @@ inventory = \"missing.inv\"
                         { "export": "ext-ref-objects" },
                         { "export": "ext-ref-titles" },
                     ],
+                    "writes": [],
                 },
             ])
         );

@@ -71,17 +71,20 @@ pub fn plugin() -> Plugin {
             // A document without role nodes has nothing to link. A role
             // node of a link becomes a link showing text.
             //
-            // `after` sphinx-addons, the order of the usual configuration
-            // (sphinx-addons listed before it, as ext-ref must be): a role
-            // both declare stays sphinx-addons'. Data flow alone would
-            // put it first: sphinx-addons' `collect` reads the role nodes
-            // this rewrites.
+            // `after` sphinx-addons and transform-links' `apply`, the order
+            // of the usual configuration: a role sphinx-addons also
+            // declares stays sphinx-addons', and transform-links collects
+            // headings before this rewrites their roles. Data flow alone
+            // would put it before both: sphinx-addons' `collect` reads the
+            // role nodes this rewrites, and transform-links' `collect` the
+            // links it writes.
             Hook::document("apply", Stage::Resolve)
                 .reads_custom(&["role"])
                 .reads_documents()
                 .writes_nodes([Kind::Link, Kind::Text])
                 .writes_custom(&["role"])
-                .after("sphinx-addons/*"),
+                .after("sphinx-addons/*")
+                .after("transform-links/apply"),
             Apply,
         )
 }
@@ -319,7 +322,7 @@ mod tests {
                         { "node": "text" },
                         { "node": "custom:role" },
                     ],
-                    "after": ["sphinx-addons/*"],
+                    "after": ["sphinx-addons/*", "transform-links/apply"],
                 },
             ])
         );
