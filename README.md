@@ -25,9 +25,9 @@ their Sphinx inventories (`objects.inv`, version 2).
   other role matches an entry of its domain by name. Pending references,
   and role nodes the declarations cover, become links; a role node that
   does not resolve becomes a pending reference for the host to report.
-- `export`: with `export = true` (the default), the collect pass gathers
-  every document's objects (`ObjectTarget`s) and title, and after
-  rendering the plugin writes `objects.inv`: each object at
+- `export`: with `export = true` (the default), the hooks `objects` and
+  `titles` gather every document's objects (`ObjectTarget`s) and title,
+  and after rendering the hook `files` writes `objects.inv`: each object at
   `<page>#<id>`, and each document as `std:doc` at its page, named by
   its source without the extension. As Sphinx does, labels and terms
   are lower-cased and get priority -1, as do documents; other objects
@@ -37,7 +37,14 @@ their Sphinx inventories (`objects.inv`, version 2).
 - Put `ext-ref` after `apidoc` and `sphinx-addons` in the project's
   plugins: it takes every role node its declarations cover, including
   those a plugin declared by name (`py:func`), so it must see only what
-  they left.
+  they left. (Its `apply` hook is declared after sphinx-addons' hooks,
+  so with sphinx-addons the order holds whatever the config says.)
+- Hooks, all in stage `resolve` but `files`: `objects` (documents with an
+  `object_target` or a `heading`) and `titles` (every document) collect
+  for the export; `apply` (documents with a `pending_reference` or a
+  role node) resolves references, after `objects` and after
+  sphinx-addons; `files` (stage `assemble`) writes `objects.inv` and
+  reports the loading warnings.
 
 `crates/ext-links` (`lsdocs-ext-links`, builtin `ext-links` in the lsdocs CLI): a
 port of Sphinx's `extlinks`. Each link in the settings is a role:
@@ -53,7 +60,8 @@ showing `#12`; `` :issue:`this one <12>` `` shows `this one`. Without a
 `caption`, the URL is shown. A `url` without `%s` fails `initialize`.
 The roles are plain names (`issue`, not `std:issue`); if another plugin
 declares the same name, the one listed first in the project's plugins
-transforms it.
+transforms it, except sphinx-addons, which always does (ext-links' hook
+is declared after sphinx-addons' hooks).
 
 ## Known limitations
 
@@ -66,9 +74,24 @@ transforms it.
 - Unprefixed roles (`:func:` for `:py:func:`) are not declared; only
   `<domain>:<role>` (apidoc's `primary` option declares them for the
   domain it documents).
-- Exporting, ext-ref collects from every document, so changing any
-  document re-runs its transform on all of them (the collected data
-  feeds the cache keys).
+- Hook declarations cannot depend on the settings, so with
+  `export = false` the hooks `objects` and `titles` are still sent
+  documents (`titles` every one); they then export nothing.
+- `objects` reads the text of a document's first heading (its title
+  without `title` metadata), but declares `heading` only, not the inline
+  kinds inside it (as transform-links and transform-toc do): a hook of
+  another plugin that rewrites only inline nodes may run before or after
+  it on a page.
+- `files` declares no `writes` (so it writes anything, as far as the
+  host knows): the SDK cannot declare a project hook that writes nothing.
+  It only orders it with the other `assemble` hooks.
+- ext-ref's and ext-links' hooks run before transform-links' whatever
+  the config's order: they write the links and pending references that
+  transform-links' `collect` reads. A label both defined locally and in
+  an inventory (`:ref:`) then links to the inventory's, and
+  transform-links sees the links they made (for titles taken from
+  headings and for backlinks). Under the transform API, listing
+  `transform-links` first ran it first.
 - ext-links: a caption without `%s` is shown as is, for every target
   (Sphinx 6 rejects it). An explicit title is plain text, as in Sphinx.
 - Domain patterns need parsers that support them (lsdocs-protocol#30).
