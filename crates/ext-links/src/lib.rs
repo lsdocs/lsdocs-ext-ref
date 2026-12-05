@@ -5,11 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use lsdocs_plugin_sdk::doctree::{Custom, Link, Node, Text};
-use lsdocs_plugin_sdk::protocol::{
-    ConfigInfo, RenderTransformEachParams, RenderTransformEachResult, RoleSyntax, Syntax,
-};
-use lsdocs_plugin_sdk::{Context, Plugin, PluginResult, Setup, Transformer, config};
+use lsdocs_plugin_sdk::doctree::{Custom, Document, Link, Node, Text};
+use lsdocs_plugin_sdk::hooks::{DocumentOutput, Hook, Rewrite, RewriteDocument};
+use lsdocs_plugin_sdk::protocol::{ConfigInfo, Defines, Definition, RoleSyntax, Stage};
+use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult, Setup, config};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -55,38 +54,54 @@ fn loader(config: &ConfigInfo) -> Result<config::Loaded, String> {
 pub fn plugin() -> Plugin {
     Plugin::new("ext-links", env!("CARGO_PKG_VERSION"))
         .settings(loader)
-        .syntax(|setup: &Setup| Syntax {
+        // Each link is a role, none of them an override.
+        .defines(|setup: &Setup| Defines {
             roles: Settings::from_value(&setup.settings)
                 .links
                 .into_keys()
-                .map(|name| RoleSyntax { name })
+                .map(|name| Definition {
+                    syntax: RoleSyntax { name },
+                    is_override: false,
+                })
                 .collect(),
-            ..Syntax::default()
+            ..Defines::default()
         })
         .cacheable()
-        .transformer(ExtLinks)
+        .hook(
+            // A document without role nodes has nothing to link. A role
+            // node of a link becomes a link showing text.
+            //
+            // `after` sphinx-addons and transform-links' `apply`, the order
+            // of the usual configuration: a role sphinx-addons also
+            // declares stays sphinx-addons', and transform-links collects
+            // headings before this rewrites their roles. Data flow alone
+            // would put it before both: sphinx-addons' `collect` reads the
+            // role nodes this rewrites, and transform-links' `collect` the
+            // links it writes.
+            Hook::document("apply", Stage::Resolve)
+                .reads_custom(&["role"])
+                .reads_documents()
+                .writes_nodes([Kind::Link, Kind::Text])
+                .writes_custom(&["role"])
+                .after("sphinx-addons/*")
+                .after("transform-links/apply"),
+            Apply,
+        )
 }
 
-/// The transformer.
-struct ExtLinks;
+/// The `apply` hook: replaces the role nodes of the links with links.
+struct Apply;
 
-impl Transformer for ExtLinks {
-    fn nodes(&self) -> Vec<String> {
-        vec!["custom:role".into()]
-    }
-
-    async fn apply(
+impl RewriteDocument for Apply {
+    async fn run(
         &self,
-        params: RenderTransformEachParams,
+        doc: &mut Document,
+        _out: &mut DocumentOutput<Rewrite>,
         ctx: &Context,
-    ) -> PluginResult<RenderTransformEachResult> {
+    ) -> PluginResult<()> {
         let settings = Settings::from_value(ctx.settings());
-        let mut document = params.document;
-        rewrite(&mut document.children, &settings.links);
-        Ok(RenderTransformEachResult {
-            document,
-            ..RenderTransformEachResult::default()
-        })
+        rewrite(&mut doc.children, &settings.links);
+        Ok(())
     }
 }
 
@@ -215,7 +230,7 @@ mod tests {
             }
             .into(),
         );
-        let mut out = testing::run_transform(&plugin, &setup, vec![doc])
+        let mut out = testing::run_hooks_in(&plugin, &testing::context(&setup), vec![doc])
             .await
             .unwrap();
         let Node::Paragraph(p) = out.remove(0).0.children.remove(0) else {
@@ -272,10 +287,15 @@ mod tests {
         let settings = format!("{ISSUE}[links.pep]\nurl = \"https://peps.test/pep-%s/\"\n");
         let (plugin, setup) = set_up("declared", &settings);
         let caps = plugin.capabilities_for(&setup);
-        let roles: Vec<_> = caps.syntax.roles.iter().map(|r| r.name.as_str()).collect();
+        let roles: Vec<_> = caps
+            .defines
+            .roles
+            .iter()
+            .map(|r| r.syntax.name.as_str())
+            .collect();
         assert_eq!(roles, ["issue", "pep"]);
-        let transform = caps.transform.unwrap();
-        assert_eq!(transform.nodes, ["custom:role"]);
+        assert_eq!(caps.hooks.len(), 1);
+        assert_eq!(caps.hooks[0].node_filter(), ["custom:role"]);
         assert!(caps.cache.is_some());
     }
 
@@ -283,5 +303,32 @@ mod tests {
     async fn other_roles_are_left_alone() {
         let node = role("kbd", "Ctrl");
         assert_eq!(transformed("other", ISSUE, node.clone()).await, node);
+    }
+
+    #[test]
+    fn declares_hooks() {
+        let (plugin, setup) = set_up("declares", ISSUE);
+        let caps = plugin.capabilities_for(&setup);
+        assert_eq!(
+            serde_json::to_value(&caps.hooks).unwrap(),
+            json!([
+                {
+                    "id": "apply",
+                    "scope": "document",
+                    "stage": "resolve",
+                    "reads": [{ "node": "custom:role" }, { "documents": {} }],
+                    "writes": [
+                        { "node": "link" },
+                        { "node": "text" },
+                        { "node": "custom:role" },
+                    ],
+                    "after": ["sphinx-addons/*", "transform-links/apply"],
+                },
+            ])
+        );
+        assert_eq!(
+            serde_json::to_value(&caps.defines).unwrap(),
+            json!({ "roles": [{ "name": "issue" }] })
+        );
     }
 }
