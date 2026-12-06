@@ -107,20 +107,19 @@ pub fn objtypes(domain: &str, role: &str) -> Option<&'static [&'static str]> {
         .map(|(_, _, types)| *types)
 }
 
-/// The roles the plugin declares as syntax: `std:ref`, `std:doc` and
-/// `std:term` (so a project without `sphinx-addons` can write them), then
-/// `<domain>:*` for each other domain the inventories hold, sorted. `std`
-/// gets no pattern: its other roles are `sphinx-addons`'. A role another
-/// plugin declares by name (apidoc's `py:func`) wins over a pattern.
+/// The roles the plugin declares as syntax: the pattern `std:*` (so a
+/// project without `sphinx-addons` can write `std:ref`, `std:doc`,
+/// `std:term`, ...), then `<domain>:*` for each other domain the
+/// inventories hold, sorted. A role another plugin declares by name wins
+/// over a pattern: sphinx-addons' `std:ref` and apidoc's `py:func` need no
+/// override.
 pub fn declared_roles(inventories: &[Loaded]) -> Vec<String> {
     let domains: std::collections::BTreeSet<&str> = inventories
         .iter()
         .flat_map(|(_, _, inv)| inv.entries.iter().map(|e| e.domain.as_str()))
         .filter(|d| *d != "std")
         .collect();
-    ["std:ref", "std:doc", "std:term"]
-        .into_iter()
-        .map(str::to_owned)
+    std::iter::once("std:*".to_owned())
         .chain(domains.into_iter().map(|d| format!("{d}:*")))
         .collect()
 }
@@ -186,12 +185,9 @@ mod tests {
 
     #[test]
     fn declared_roles_follow_the_inventories() {
-        assert_eq!(declared_roles(&[]), ["std:ref", "std:doc", "std:term"]);
+        assert_eq!(declared_roles(&[]), ["std:*"]);
         let invs = [loaded(&["py", "std", "py"]), loaded(&["rs"])];
-        assert_eq!(
-            declared_roles(&invs),
-            ["std:ref", "std:doc", "std:term", "py:*", "rs:*"]
-        );
+        assert_eq!(declared_roles(&invs), ["std:*", "py:*", "rs:*"]);
     }
 
     #[test]
