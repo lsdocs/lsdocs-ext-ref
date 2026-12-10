@@ -1,111 +1,14 @@
-//! The roles the plugin declares, and which inventory object types a role
-//! takes.
-//!
-//! The plugin declares a domain pattern (`py:*`) for each domain its
-//! inventories hold, so any role of such a domain parses. Sphinx's tables
-//! (the `object_types` of its domains, read the other way round, plus the
-//! compatibility entries intersphinx adds) narrow what its roles match;
-//! any other role matches an entry of its domain by name alone.
+//! The roles the plugin declares: a domain pattern (`py:*`) for each
+//! domain its inventories hold, so any role of such a domain parses; and
+//! turning their role nodes into the `pending_reference` nodes
+//! transform-links resolves (which object types a role takes is
+//! transform-links' table).
 
-use crate::resolve::Loaded;
+use std::collections::BTreeMap;
 
-/// Every Python object type.
-const PY_ALL: &[&str] = &[
-    "function",
-    "data",
-    "class",
-    "exception",
-    "method",
-    "classmethod",
-    "staticmethod",
-    "attribute",
-    "property",
-    "module",
-    "type",
-];
+use lsdocs_plugin_sdk::doctree::{InlineCode, Node, PendingReference, Role, Text};
 
-/// `(domain, role, object types)`.
-const TABLE: &[(&str, &str, &[&str])] = &[
-    // Python
-    ("py", "func", &["function"]),
-    ("py", "meth", &["method", "classmethod", "staticmethod"]),
-    ("py", "class", &["class", "exception"]),
-    ("py", "exc", &["exception", "class"]),
-    // Properties were stored as `py:method` before Sphinx 2.1.
-    ("py", "attr", &["attribute", "property", "method"]),
-    ("py", "data", &["data"]),
-    ("py", "const", &["data", "attribute"]),
-    ("py", "mod", &["module"]),
-    ("py", "type", &["type"]),
-    ("py", "obj", PY_ALL),
-    // C
-    ("c", "func", &["function"]),
-    ("c", "member", &["member", "var", "functionParam"]),
-    ("c", "var", &["member", "var", "functionParam"]),
-    ("c", "macro", &["macro"]),
-    ("c", "struct", &["struct"]),
-    ("c", "union", &["union"]),
-    ("c", "enum", &["enum"]),
-    ("c", "enumerator", &["enumerator"]),
-    ("c", "type", &["type", "struct", "union", "enum"]),
-    // C++ (structs are stored as classes)
-    ("cpp", "func", &["function"]),
-    ("cpp", "member", &["member"]),
-    ("cpp", "var", &["member"]),
-    ("cpp", "class", &["class"]),
-    ("cpp", "struct", &["class"]),
-    ("cpp", "union", &["union"]),
-    ("cpp", "enum", &["enum", "enum-struct", "enum-class"]),
-    ("cpp", "enumerator", &["enumerator"]),
-    (
-        "cpp",
-        "type",
-        &[
-            "type",
-            "class",
-            "union",
-            "function",
-            "enum",
-            "enum-struct",
-            "enum-class",
-        ],
-    ),
-    ("cpp", "concept", &["concept"]),
-    // Not Sphinx's: lsdocs' apidoc documents namespaces.
-    ("c", "namespace", &["namespace"]),
-    ("cpp", "namespace", &["namespace"]),
-    // JavaScript
-    ("js", "func", &["function", "class"]),
-    ("js", "meth", &["method"]),
-    ("js", "class", &["class"]),
-    ("js", "data", &["data"]),
-    ("js", "attr", &["attribute"]),
-    ("js", "mod", &["module"]),
-    // reStructuredText
-    ("rst", "dir", &["directive", "directive:option"]),
-    ("rst", "role", &["role"]),
-    // Standard
-    ("std", "ref", &["label"]),
-    ("std", "numref", &["label"]),
-    ("std", "keyword", &["keyword", "label"]),
-    ("std", "doc", &["doc"]),
-    ("std", "term", &["term"]),
-    // Options were stored as `std:option` before Sphinx 1.6.
-    ("std", "option", &["cmdoption", "option"]),
-    ("std", "envvar", &["envvar"]),
-    ("std", "confval", &["confval"]),
-    ("std", "token", &["token"]),
-];
-
-/// The object types `domain:role` takes, if Sphinx's table narrows them;
-/// `None` takes any type of the domain. (`any` takes every domain too: see
-/// [`crate::resolve::resolve`].)
-pub fn objtypes(domain: &str, role: &str) -> Option<&'static [&'static str]> {
-    TABLE
-        .iter()
-        .find(|(d, r, _)| *d == domain && *r == role)
-        .map(|(_, _, types)| *types)
-}
+use crate::targets::Loaded;
 
 /// The roles the plugin declares as syntax: the pattern `std:*` (so a
 /// project without `sphinx-addons` can write `std:ref`, `std:doc`,
@@ -137,6 +40,107 @@ pub fn covers(declared: &[String], name: &str) -> bool {
     })
 }
 
+/// Replaces the role nodes `declared` covers in `nodes` (and below) with
+/// pending references. A role node another plugin turned into a pending
+/// reference first is no longer a role node, so it is left alone.
+pub fn rewrite(nodes: &mut [Node], declared: &[String]) {
+    for node in nodes.iter_mut() {
+        if let Node::Role(r) = node
+            && let Some(pending) = pending(r, declared)
+        {
+            *node = Node::PendingReference(pending);
+            continue;
+        }
+        if let Some(children) = node.children_mut() {
+            rewrite(children, declared);
+        }
+    }
+}
+
+fn separator(domain: &str) -> &'static str {
+    match domain {
+        "c" | "cpp" | "rs" => "::",
+        _ => ".",
+    }
+}
+
+/// A role node of a declared role, as the pending reference it stands
+/// for: `title <target>` split, `~` showing the last name only, a leading
+/// `.` trimmed. An untitled `std:ref`, `std:doc` or `std:term` has no
+/// children, so the resolver shows the target's title.
+pub fn pending(r: &Role, declared: &[String]) -> Option<PendingReference> {
+    if !covers(declared, &r.name) {
+        return None;
+    }
+    let (domain, role) = r.name.split_once(':')?;
+    let (title, target) = split_title(&r.text);
+    let (short, target) = match target.strip_prefix('~') {
+        Some(rest) => (true, rest),
+        None => (false, target.as_str()),
+    };
+    let target = target.trim_start_matches('.').to_owned();
+    let explicit = title.is_some();
+    let std = domain == "std";
+    let children = match title {
+        Some(title) => vec![Node::Text(Text {
+            span: None,
+            value: title,
+        })],
+        None if std && matches!(role, "ref" | "doc" | "term") => Vec::new(),
+        None => {
+            let mut shown = if short {
+                target
+                    .rsplit(separator(domain))
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                target.clone()
+            };
+            if matches!(role, "func" | "meth") && !shown.ends_with(')') {
+                shown.push_str("()");
+            }
+            vec![if std || shown.contains(' ') {
+                Node::Text(Text {
+                    span: None,
+                    value: shown,
+                })
+            } else {
+                Node::InlineCode(InlineCode {
+                    span: None,
+                    value: shown,
+                })
+            }]
+        }
+    };
+    Some(PendingReference {
+        span: r.span,
+        domain: domain.to_owned(),
+        role: role.to_owned(),
+        target,
+        scope: Vec::new(),
+        explicit,
+        attrs: BTreeMap::new(),
+        children,
+    })
+}
+
+/// `title <target>`: the title (if any) and the target.
+fn split_title(text: &str) -> (Option<String>, String) {
+    let text = text.trim();
+    if let Some(rest) = text.strip_suffix('>')
+        && let Some(i) = rest.rfind('<')
+        && i > 0
+        && rest[..i].ends_with(char::is_whitespace)
+    {
+        return (
+            Some(rest[..i].trim().to_owned()),
+            rest[i + 1..].trim().to_owned(),
+        );
+    }
+    (None, text.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -144,19 +148,6 @@ mod tests {
     use super::*;
     use crate::inventory::{Entry, Inventory};
     use crate::settings::Source;
-
-    #[test]
-    fn known_roles_narrow_the_types() {
-        assert_eq!(objtypes("py", "func"), Some(&["function"][..]));
-        assert_eq!(objtypes("cpp", "namespace"), Some(&["namespace"][..]));
-        assert_eq!(objtypes("c", "namespace"), Some(&["namespace"][..]));
-    }
-
-    #[test]
-    fn other_roles_take_any_type() {
-        assert_eq!(objtypes("rs", "fn"), None);
-        assert_eq!(objtypes("py", "nonsense"), None);
-    }
 
     fn loaded(domains: &[&str]) -> Loaded {
         let entries = domains
@@ -199,5 +190,80 @@ mod tests {
         assert!(!covers(&declared, "cpp:func"));
         assert!(!covers(&declared, "py:"));
         assert!(!covers(&declared, "kbd"));
+    }
+
+    fn role(name: &str, text: &str) -> Node {
+        Role {
+            name: name.into(),
+            text: text.into(),
+            ..Role::default()
+        }
+        .into()
+    }
+
+    fn code(value: &str) -> Node {
+        InlineCode {
+            span: None,
+            value: value.into(),
+        }
+        .into()
+    }
+
+    fn rewritten(node: Node) -> Vec<Node> {
+        let mut nodes = vec![node];
+        rewrite(&mut nodes, &["std:*".to_owned(), "py:*".to_owned()]);
+        nodes
+    }
+
+    fn reference(role: &str, target: &str, explicit: bool, children: Vec<Node>) -> Node {
+        let (domain, role) = role.split_once(':').unwrap();
+        PendingReference {
+            domain: domain.into(),
+            role: role.into(),
+            target: target.into(),
+            explicit,
+            children,
+            ..PendingReference::default()
+        }
+        .into()
+    }
+
+    #[test]
+    fn declared_role_nodes_become_pending_references() {
+        assert_eq!(
+            rewritten(role("py:func", "~os.path.join")),
+            [reference(
+                "py:func",
+                "os.path.join",
+                false,
+                vec![code("join()")]
+            )]
+        );
+        // A title is shown as written; a leading `.` is trimmed.
+        assert_eq!(
+            rewritten(role("py:meth", "the join method <.str.join>")),
+            [reference(
+                "py:meth",
+                "str.join",
+                true,
+                vec![lsdocs_plugin_sdk::doctree::text("the join method")]
+            )]
+        );
+        // Untitled: the resolver shows the target's title.
+        assert_eq!(
+            rewritten(role("std:ref", "tut-intro")),
+            [reference("std:ref", "tut-intro", false, Vec::new())]
+        );
+    }
+
+    #[test]
+    fn other_roles_and_references_are_left_alone() {
+        for node in [
+            role("cpp:func", "f"),
+            role("kbd", "Ctrl"),
+            reference("py:func", "f", false, vec![code("f()")]),
+        ] {
+            assert_eq!(rewritten(node.clone()), [node]);
+        }
     }
 }

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use lsdocs_plugin_sdk::Shape;
 use lsdocs_plugin_sdk::doctree::{Document, Node, plain_text};
 use lsdocs_plugin_sdk::protocol::RenderedPage;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ use crate::inventory::{Entry, Inventory};
 /// What one document adds to the inventory besides its page and title:
 /// the objects it defines, and the text of its first heading (its title
 /// when it has no `title` metadata). Written by the `objects` hook.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Shape)]
 #[serde(default)]
 pub struct Objects {
     /// The plain text of the document's first heading, if it has one.
@@ -26,7 +27,7 @@ pub struct Objects {
 
 /// One document's `title` metadata, if it is a string. Written by the
 /// `titles` hook, for every document: so it also lists the documents.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Shape)]
 #[serde(default)]
 pub struct Title {
     /// The `title` metadata.
@@ -35,7 +36,7 @@ pub struct Title {
 }
 
 /// One `ObjectTarget`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Shape)]
 #[serde(default)]
 struct Object {
     id: String,
