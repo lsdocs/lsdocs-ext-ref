@@ -3,45 +3,43 @@
 //! inventory.
 //!
 //! At `initialize`, the settings loader also reads every inventory (from
-//! disk, the cache or the network: see [`fetch`]); the hook `apply`
-//! resolves pending references and role nodes against them (see
-//! [`resolve`]). Exporting, the hooks `objects` and `titles` gather each
-//! document's objects and title, and `objects.inv` is written after
-//! rendering by the hook `files` (see [`export`]).
+//! disk, the cache or the network: see [`fetch`]); the hook `targets`
+//! writes their objects to the `link-targets` collection, against which
+//! transform-links resolves pending references (see [`targets`]).
+//! Exporting, the hooks `objects` and `titles` gather each document's
+//! objects and title, and the hook `files` writes `objects.inv` to the
+//! host's `files` collection after rendering (see [`export`]).
 
 pub mod export;
 pub mod fetch;
 pub mod inventory;
-pub mod resolve;
 pub mod roles;
 pub mod settings;
+pub mod targets;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use lsdocs_plugin_sdk::doctree::Document;
 use lsdocs_plugin_sdk::hooks::{
-    DocumentOutput, Hook, InspectDocument, PerDocument, ProjectOutput, Rewrite, RewriteDocument,
-    RunProject, Whole,
+    Collection, DocumentOutput, Hook, InspectDocument, ProjectOutput, RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    Defines, Definition, Diagnostic, OutputFile, RenderedPage, RoleSyntax, Severity, Stage,
+    Defines, Definition, Diagnostic, FileContent, FileEntry, RoleSyntax, Severity, Stage,
 };
-use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginError, PluginResult, Setup};
+use lsdocs_plugin_sdk::{Context, FILES, Kind, PAGES, Plugin, PluginError, PluginResult, Setup};
 
 use crate::export::{Objects, Title};
-use crate::resolve::Inventories;
 use crate::settings::Settings;
+use crate::targets::{Inventories, LINK_TARGETS};
 
 /// Each document's objects and first heading, written by `objects`.
-const OBJECTS: PerDocument<Objects> = PerDocument::new("ext-ref-objects");
+const OBJECTS: Collection<Objects> = Collection::new("ext-ref-objects");
 
 /// Each document's `title` metadata, written by `titles`.
-const TITLES: PerDocument<Title> = PerDocument::new("ext-ref-titles");
-
-/// The rendered pages, the host's export to `assemble` hooks.
-const PAGES: Whole<Vec<RenderedPage>> = Whole::new("pages");
+const TITLES: Collection<Title> = Collection::new("ext-ref-titles");
 
 /// What a session loaded at `initialize`.
 #[derive(Debug, Default)]
@@ -103,8 +101,17 @@ pub fn plugin() -> Plugin {
         })
         // New inventory contents must not reuse cached results.
         .cache_key(move |_: &Setup| key_state.lock().ok().map(|s| s.digest.clone()))
+        .hook(
+            // The inventories' objects, once per build: transform-links
+            // resolves pending references against them, after the site's
+            // own targets.
+            Hook::project("targets", Stage::Resolve).writes(&LINK_TARGETS),
+            Targets {
+                state: state.clone(),
+            },
+        )
         // Hook declarations cannot depend on the settings, so the export
-        // hooks are declared even with `export = false` (they then export
+        // hooks are declared even with `export = false` (they then write
         // nothing). Both read `documents`, so generated pages are listed.
         .hook(
             // A document with none of these kinds defines no object, and
@@ -114,7 +121,7 @@ pub fn plugin() -> Plugin {
             Hook::document("objects", Stage::Resolve)
                 .reads_nodes([Kind::ObjectTarget, Kind::Heading])
                 .reads_documents()
-                .writes_export(&OBJECTS),
+                .writes(&OBJECTS),
             CollectObjects {
                 state: state.clone(),
             },
@@ -125,53 +132,17 @@ pub fn plugin() -> Plugin {
             Hook::document("titles", Stage::Resolve)
                 .reads_metadata(&["title"])
                 .reads_documents()
-                .writes_export(&TITLES),
+                .writes(&TITLES),
             CollectTitles {
                 state: state.clone(),
             },
         )
         .hook(
-            // A document without these kinds has nothing to resolve. Role
-            // nodes become pending references, and resolved ones links
-            // (showing an inventory's display name as text, a role's
-            // target as text or inline code).
-            //
-            // `after`: it runs after `objects`, as the legacy collect pass
-            // ran before it: it rewrites the inline content of headings,
-            // whose text `objects` reads. After sphinx-addons, as the
-            // README asks: it must see only the role nodes sphinx-addons
-            // left, and resolve the pending references sphinx-addons
-            // makes. And after transform-links' `apply`, the order of the
-            // usual configuration: local labels win over inventories, and
-            // transform-links collects headings before this rewrites them.
-            // Data flow alone would put it before both: sphinx-addons'
-            // `collect` reads the role nodes this rewrites, and
-            // transform-links' `collect` the links it writes.
-            Hook::document("apply", Stage::Resolve)
-                .reads_nodes([Kind::PendingReference])
-                .reads_custom(&["role"])
-                .reads_documents()
-                .writes_nodes([
-                    Kind::PendingReference,
-                    Kind::Link,
-                    Kind::Text,
-                    Kind::InlineCode,
-                ])
-                .writes_custom(&["role"])
-                .after("ext-ref/objects")
-                .after("sphinx-addons/*")
-                .after("transform-links/apply"),
-            Apply {
-                state: state.clone(),
-            },
-        )
-        .hook(
-            // Writes no export or document, only files.
             Hook::project("files", Stage::Assemble)
-                .reads_export(&PAGES)
-                .reads_export(&OBJECTS)
-                .reads_export(&TITLES)
-                .writes_nothing(),
+                .reads(&PAGES)
+                .reads(&OBJECTS)
+                .reads(&TITLES)
+                .writes(&FILES),
             Files { state },
         )
 }
@@ -219,6 +190,30 @@ fn exporting(state: &Shared) -> bool {
     state.lock().is_ok_and(|s| s.export)
 }
 
+/// The `targets` hook: the inventories' objects as `link-targets`
+/// entries.
+struct Targets {
+    state: Shared,
+}
+
+impl RunProject for Targets {
+    async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
+        if ctx.is_unread(&LINK_TARGETS) {
+            return Ok(());
+        }
+        let inventories = self
+            .state
+            .lock()
+            .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?
+            .inventories
+            .clone();
+        for entry in targets::targets(&inventories) {
+            out.add(&LINK_TARGETS, entry)?;
+        }
+        Ok(())
+    }
+}
+
 /// The `objects` hook: each document's objects and first heading.
 struct CollectObjects {
     state: Shared,
@@ -234,7 +229,7 @@ impl InspectDocument for CollectObjects {
         if !exporting(&self.state) {
             return Ok(());
         }
-        out.export(&OBJECTS, export::objects(doc))
+        out.add(&OBJECTS, export::objects(doc))
     }
 }
 
@@ -253,35 +248,21 @@ impl InspectDocument for CollectTitles {
         if !exporting(&self.state) {
             return Ok(());
         }
-        out.export(&TITLES, export::title(doc))
+        out.add(&TITLES, export::title(doc))
     }
 }
 
-/// The `apply` hook: resolves references against the inventories.
-struct Apply {
-    state: Shared,
+/// Each entry's value by the document it was written for.
+fn by_source<T: Clone>(entries: &[lsdocs_plugin_sdk::EntryOf<T>]) -> BTreeMap<String, T> {
+    entries
+        .iter()
+        .filter_map(|e| Some((e.source.clone()?, e.value.clone())))
+        .collect()
 }
 
-impl RewriteDocument for Apply {
-    async fn run(
-        &self,
-        doc: &mut Document,
-        _out: &mut DocumentOutput<Rewrite>,
-        _ctx: &Context,
-    ) -> PluginResult<()> {
-        let inventories = self
-            .state
-            .lock()
-            .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?
-            .inventories
-            .clone();
-        resolve::rewrite(&mut doc.children, &inventories);
-        Ok(())
-    }
-}
-
-/// The `files` hook: writes `objects.inv` after rendering, and reports
-/// the loading warnings.
+/// The `files` hook: writes `objects.inv` to the `files` collection after
+/// rendering (through the stash, if the session has one), and reports the
+/// loading warnings.
 struct Files {
     state: Shared,
 }
@@ -308,9 +289,13 @@ impl RunProject for Files {
         if !export {
             return Ok(());
         }
-        let pages = ctx.read(&PAGES)?;
-        let titles = ctx.read(&TITLES)?;
-        let objects = ctx.read(&OBJECTS)?;
+        let pages: Vec<_> = ctx
+            .entries(&PAGES)?
+            .iter()
+            .map(|e| e.value.clone())
+            .collect();
+        let titles = by_source(&ctx.entries(&TITLES)?);
+        let objects = by_source(&ctx.entries(&OBJECTS)?);
         let project = ctx.project();
         let inv = export::inventory(
             project.name.as_deref().unwrap_or_default(),
@@ -319,11 +304,19 @@ impl RunProject for Files {
             &objects,
             &pages,
         );
-        out.file(OutputFile {
-            path: "objects.inv".into(),
-            output: inventory::write(&inv),
-        });
-        Ok(())
+        let bytes = inventory::write(&inv);
+        let content = if ctx.stash().dir().is_some() {
+            ctx.stash().write("objects.inv", &bytes)?.0
+        } else {
+            FileContent::Bytes(bytes)
+        };
+        out.add(
+            &FILES,
+            FileEntry {
+                path: "objects.inv".into(),
+                content,
+            },
+        )
     }
 }
 
@@ -334,11 +327,11 @@ mod tests {
     use super::*;
     use crate::inventory::{Entry, Inventory};
     use lsdocs_plugin_sdk::doctree::{
-        Document, Heading, InlineCode, Link, Node, ObjectTarget, Paragraph, PendingReference, text,
+        Document, Heading, InlineCode, Node, ObjectTarget, Paragraph, PendingReference, text,
     };
     use lsdocs_plugin_sdk::protocol::{
-        ConfigInfo, Data, ExportParams, HookDecl, HookProjectParams, HookProjectResult,
-        InitializeParams, LogLevel, Scope,
+        CollectionParams, ConfigInfo, HookDecl, HookProjectParams, HookProjectResult,
+        InitializeParams, LogLevel, RenderedPage, Scope,
     };
     use lsdocs_plugin_sdk::{BoxFuture, Event, EventSink, testing};
     use serde_json::json;
@@ -410,12 +403,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolves_against_a_local_inventory() {
+    async fn writes_link_targets_from_a_local_inventory() {
         let root = project("local", LOCAL);
         write_inventory(&root.join("inv/other.inv"), "other.f");
         let plugin = plugin();
         let setup = setup(&plugin, &root);
-        let out = testing::run_hooks_in(
+        let run = testing::run(
             &plugin,
             &testing::context(&setup),
             vec![doc_with(pending("other.f"))],
@@ -423,14 +416,23 @@ mod tests {
         .await
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
+        // Written once per build (a project hook), not per document; the
+        // document itself is left to transform-links.
+        let entries = run.entries("link-targets");
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].source, None);
         assert_eq!(
-            out[0].0.children,
-            [Node::Link(Link {
-                url: "https://other.test/api.html#other.f".into(),
-                children: vec![text("other.f")],
-                ..Link::default()
-            })]
+            entries[0].value,
+            json!({
+                "domain": "py",
+                "kind": "function",
+                "name": "other.f",
+                "target": { "url": "https://other.test/api.html#other.f" },
+                "title": null,
+                "priority": 1,
+            })
         );
+        assert_eq!(run.documents[0].0.children, [pending("other.f")]);
     }
 
     #[test]
@@ -447,20 +449,6 @@ mod tests {
             .map(|r| r.syntax.name.as_str())
             .collect();
         assert_eq!(roles, ["std:*", "py:*"]);
-    }
-
-    #[test]
-    fn without_export_only_references_are_transformed() {
-        let root = project(
-            "no-export-nodes",
-            "export = false
-",
-        );
-        let plugin = plugin();
-        let caps = plugin.capabilities_for(&setup(&plugin, &root));
-        let _ = std::fs::remove_dir_all(&root);
-        let apply = hook(&caps.hooks, "apply");
-        assert_eq!(apply.node_filter(), ["pending_reference", "custom:role"]);
     }
 
     #[test]
@@ -549,14 +537,21 @@ mod tests {
     }
 
     /// Runs the hook `files` after rendering `pages`, as the host does:
-    /// the `pages` export first.
+    /// the `pages` collection first.
     async fn files(plugin: &Plugin, ctx: &Context, pages: Vec<RenderedPage>) -> HookProjectResult {
-        let value = serde_json::to_value(&pages).unwrap();
+        let entries = pages
+            .iter()
+            .map(|p| lsdocs_plugin_sdk::protocol::Entry {
+                from: "lsdocs".into(),
+                source: Some(p.source.clone()),
+                value: serde_json::to_value(p).unwrap(),
+            })
+            .collect();
         plugin
-            .export(
-                ExportParams {
+            .collection(
+                CollectionParams {
                     name: "pages".into(),
-                    value,
+                    entries,
                 },
                 ctx,
             )
@@ -573,12 +568,32 @@ mod tests {
             .unwrap()
     }
 
+    /// The `files` entries of `result`, with their contents (read from
+    /// the stash of `ctx`).
+    fn written(result: &HookProjectResult, ctx: &Context) -> Vec<(String, Vec<u8>)> {
+        result
+            .entries
+            .get("files")
+            .into_iter()
+            .flatten()
+            .map(|v| {
+                let f: FileEntry = serde_json::from_value(v.clone()).unwrap();
+                let bytes = ctx
+                    .stash()
+                    .read(&lsdocs_plugin_sdk::shape::File(f.content))
+                    .unwrap();
+                (f.path, bytes)
+            })
+            .collect()
+    }
+
     /// Runs a build of [`two_documents`] with `settings`; the files the
-    /// plugin writes after rendering.
-    async fn export(tag: &str, settings: &str) -> Vec<OutputFile> {
+    /// plugin writes after rendering, with their contents.
+    async fn export(tag: &str, settings: &str) -> Vec<(String, Vec<u8>)> {
         let root = project(tag, settings);
         let plugin = plugin();
-        let setup = with_project(setup(&plugin, &root));
+        let mut setup = with_project(setup(&plugin, &root));
+        setup.params.stash = root.join("stash").to_string_lossy().into_owned();
         let ctx = testing::context(&setup);
         testing::run_hooks_in(&plugin, &ctx, two_documents())
             .await
@@ -588,16 +603,26 @@ mod tests {
             page("index.md", "index.html"),
         ];
         let result = files(&plugin, &ctx, pages).await;
+        let written = written(&result, &ctx);
+        // Through the stash.
+        assert!(
+            result
+                .entries
+                .get("files")
+                .is_none_or(|f| f.iter().all(|v| v["content"].get("stash").is_some())),
+            "{:?}",
+            result.entries
+        );
         let _ = std::fs::remove_dir_all(&root);
-        result.files
+        written
     }
 
     #[tokio::test]
     async fn export_writes_objects_and_documents() {
         let files = export("export", "").await;
         assert_eq!(files.len(), 1);
-        assert_eq!(files[0].path, "objects.inv");
-        let inv = inventory::parse(&files[0].output).unwrap();
+        assert_eq!(files[0].0, "objects.inv");
+        let inv = inventory::parse(&files[0].1).unwrap();
         assert_eq!(inv.project, "My Project");
         assert_eq!(inv.version, "2.1");
         let found = |domain: &str, objtype: &str, name: &str| {
@@ -650,7 +675,8 @@ mod tests {
             (files.scope, files.stage),
             (Scope::Project, Stage::Assemble)
         );
-        assert!(files.reads().contains(&Data::Export("pages".into())));
+        assert!(files.reads.contains(&PAGES.data()));
+        assert!(files.writes.contains(&FILES.data()));
         // Exporting, it collects from every document: each has a page.
         let titles = hook(&caps.hooks, "titles");
         assert_eq!(titles.scope, Scope::Document);
@@ -694,7 +720,7 @@ inventory = \"missing.inv\"
         testing::run_hooks_in(&plugin, &ctx, docs).await.unwrap();
         for _ in 0..2 {
             let result = files(&plugin, &ctx, Vec::new()).await;
-            assert!(result.files.is_empty());
+            assert!(written(&result, &ctx).is_empty());
             assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
             let d = &result.diagnostics[0];
             assert_eq!(d.severity, Severity::Warning);
@@ -717,9 +743,34 @@ inventory = \"missing.inv\"
         let plugin = plugin();
         let caps = plugin.capabilities_for(&setup(&plugin, &root));
         let _ = std::fs::remove_dir_all(&root);
+        let objects = json!({ "record": {
+            "heading": { "optional": "string" },
+            "objects": { "list": { "record": {
+                "id": "string",
+                "domain": "string",
+                "kind": "string",
+                "name": "string",
+                "display": { "optional": "string" },
+            } } },
+        } });
+        let titles = json!({ "record": { "title": { "optional": "string" } } });
         assert_eq!(
             serde_json::to_value(&caps.hooks).unwrap(),
             json!([
+                {
+                    "id": "targets",
+                    "scope": "project",
+                    "stage": "resolve",
+                    "reads": [],
+                    "writes": [{ "collection": { "name": "link-targets", "shape": { "record": {
+                        "domain": "string",
+                        "kind": "string",
+                        "name": "string",
+                        "target": "target",
+                        "title": { "optional": "inline" },
+                        "priority": { "optional": "integer" },
+                    } } } }],
+                },
                 {
                     "id": "objects",
                     "scope": "document",
@@ -729,47 +780,32 @@ inventory = \"missing.inv\"
                         { "node": "heading" },
                         { "documents": {} },
                     ],
-                    "writes": [{ "export": "ext-ref-objects" }],
+                    "writes": [{ "collection": { "name": "ext-ref-objects", "shape": objects } }],
                 },
                 {
                     "id": "titles",
                     "scope": "document",
                     "stage": "resolve",
                     "reads": [{ "metadata": "title" }, { "documents": {} }],
-                    "writes": [{ "export": "ext-ref-titles" }],
-                },
-                {
-                    "id": "apply",
-                    "scope": "document",
-                    "stage": "resolve",
-                    "reads": [
-                        { "node": "pending_reference" },
-                        { "node": "custom:role" },
-                        { "documents": {} },
-                    ],
-                    "writes": [
-                        { "node": "pending_reference" },
-                        { "node": "link" },
-                        { "node": "text" },
-                        { "node": "inline_code" },
-                        { "node": "custom:role" },
-                    ],
-                    "after": [
-                        "ext-ref/objects",
-                        "sphinx-addons/*",
-                        "transform-links/apply",
-                    ],
+                    "writes": [{ "collection": { "name": "ext-ref-titles", "shape": titles } }],
                 },
                 {
                     "id": "files",
                     "scope": "project",
                     "stage": "assemble",
                     "reads": [
-                        { "export": "pages" },
-                        { "export": "ext-ref-objects" },
-                        { "export": "ext-ref-titles" },
+                        { "collection": { "name": "pages", "shape": { "record": {
+                            "source": "source",
+                            "path": "output-path",
+                            "metadata": { "map": "any" },
+                        } } } },
+                        { "collection": { "name": "ext-ref-objects", "shape": objects } },
+                        { "collection": { "name": "ext-ref-titles", "shape": titles } },
                     ],
-                    "writes": [],
+                    "writes": [{ "collection": { "name": "files", "shape": { "record": {
+                        "path": "output-path",
+                        "content": "file",
+                    } } } }],
                 },
             ])
         );
@@ -828,7 +864,7 @@ inventory = \"missing.inv\"
         ];
         let result = files(&plugin, &ctx, pages).await;
         let _ = std::fs::remove_dir_all(&root);
-        let inv = inventory::parse(&result.files[0].output).unwrap();
+        let inv = inventory::parse(&written(&result, &ctx)[0].1).unwrap();
         let docs: Vec<_> = inv
             .entries
             .iter()

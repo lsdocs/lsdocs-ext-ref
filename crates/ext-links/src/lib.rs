@@ -5,9 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use lsdocs_plugin_sdk::doctree::{Custom, Document, Link, Node, Text};
-use lsdocs_plugin_sdk::hooks::{DocumentOutput, Hook, Rewrite, RewriteDocument};
-use lsdocs_plugin_sdk::protocol::{ConfigInfo, Defines, Definition, RoleSyntax, Stage};
+use lsdocs_plugin_sdk::doctree::{Document, Link, Node, Role, Text};
+use lsdocs_plugin_sdk::hooks::{
+    DocumentOutput, InspectDocument, ProjectOutput, Rewrite, RewriteDocument, RunProject,
+};
+use lsdocs_plugin_sdk::protocol::{
+    ConfigInfo, Data, Defines, Definition, Empty, HookDecl, RoleSyntax, Scope, Stage,
+};
 use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult, Setup, config};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,9 +71,13 @@ pub fn plugin() -> Plugin {
             ..Defines::default()
         })
         .cacheable()
-        .hook(
-            // A document without role nodes has nothing to link. A role
-            // node of a link becomes a link showing text.
+        .dynamic_hook(
+            // A role node of a link becomes a link showing text.
+            //
+            // It reads every node (`{"node": "*"}`): its roles are named
+            // by the settings, and hook declarations cannot depend on them
+            // yet (lsdocs-plugin-sdk#47), so it cannot read them as
+            // `role:<name>` items and is sent every document.
             //
             // `after` sphinx-addons and transform-links' `apply`, the order
             // of the usual configuration: a role sphinx-addons also
@@ -78,19 +86,39 @@ pub fn plugin() -> Plugin {
             // would put it before both: sphinx-addons' `collect` reads the
             // role nodes this rewrites, and transform-links' `collect` the
             // links it writes.
-            Hook::document("apply", Stage::Resolve)
-                .reads_custom(&["role"])
-                .reads_documents()
-                .writes_nodes([Kind::Link, Kind::Text])
-                .writes_custom(&["role"])
-                .after("sphinx-addons/*")
-                .after("transform-links/apply"),
+            // The typed builder has no way to read every node, so the
+            // declaration is written out (a dynamic hook).
+            HookDecl {
+                id: "apply".into(),
+                scope: Scope::Document,
+                stage: Stage::Resolve,
+                reads: vec![Data::Node("*".into()), Data::Documents(Empty {})],
+                writes: [Kind::Link, Kind::Text]
+                    .map(|k| Data::Node(k.name().into()))
+                    .into(),
+                before: Vec::new(),
+                after: vec!["sphinx-addons/*".into(), "transform-links/apply".into()],
+            },
             Apply,
         )
 }
 
 /// The `apply` hook: replaces the role nodes of the links with links.
+/// (A dynamic hook's handler serves every scope; only the document
+/// rewrite is declared.)
 struct Apply;
+
+impl InspectDocument for Apply {
+    async fn run(&self, _: &Document, _: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
+        Ok(())
+    }
+}
+
+impl RunProject for Apply {
+    async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
+        Ok(())
+    }
+}
 
 impl RewriteDocument for Apply {
     async fn run(
@@ -108,8 +136,8 @@ impl RewriteDocument for Apply {
 /// Replaces the role nodes of `links` in `nodes` (and below) with links.
 fn rewrite(nodes: &mut [Node], links: &BTreeMap<String, LinkTemplate>) {
     for node in nodes.iter_mut() {
-        if let Node::Custom(c) = node
-            && let Some(link) = link(c, links)
+        if let Node::Role(r) = node
+            && let Some(link) = link(r, links)
         {
             *node = link;
             continue;
@@ -121,24 +149,16 @@ fn rewrite(nodes: &mut [Node], links: &BTreeMap<String, LinkTemplate>) {
 }
 
 /// The link a role node of `links` stands for.
-fn link(c: &Custom, links: &BTreeMap<String, LinkTemplate>) -> Option<Node> {
-    if c.kind != "role" {
-        return None;
-    }
-    let template = links.get(c.attrs.get("name")?.as_str()?)?;
-    let raw = c
-        .attrs
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let (title, target) = split_title(raw);
+fn link(r: &Role, links: &BTreeMap<String, LinkTemplate>) -> Option<Node> {
+    let template = links.get(&r.name)?;
+    let (title, target) = split_title(&r.text);
     let url = template.url.replace("%s", &target);
     let shown = title.unwrap_or_else(|| match &template.caption {
         Some(caption) => caption.replace("%s", &target),
         None => url.clone(),
     });
     Some(Node::Link(Link {
-        span: c.span,
+        span: r.span,
         url,
         title: None,
         target: None,
@@ -210,11 +230,11 @@ mod tests {
     }
 
     fn role(name: &str, raw: &str) -> Node {
-        Custom {
+        Role {
             span: Some(Span::new(3, 9)),
-            kind: "role".into(),
-            attrs: BTreeMap::from([("name".into(), json!(name)), ("text".into(), json!(raw))]),
-            ..Custom::default()
+            name: name.into(),
+            text: raw.into(),
+            ..Role::default()
         }
         .into()
     }
@@ -295,7 +315,7 @@ mod tests {
             .collect();
         assert_eq!(roles, ["issue", "pep"]);
         assert_eq!(caps.hooks.len(), 1);
-        assert_eq!(caps.hooks[0].node_filter(), ["custom:role"]);
+        assert_eq!(caps.hooks[0].reads[0], Data::Node("*".into()));
         assert!(caps.cache.is_some());
     }
 
@@ -316,12 +336,8 @@ mod tests {
                     "id": "apply",
                     "scope": "document",
                     "stage": "resolve",
-                    "reads": [{ "node": "custom:role" }, { "documents": {} }],
-                    "writes": [
-                        { "node": "link" },
-                        { "node": "text" },
-                        { "node": "custom:role" },
-                    ],
+                    "reads": [{ "node": "*" }, { "documents": {} }],
+                    "writes": [{ "node": "link" }, { "node": "text" }],
                     "after": ["sphinx-addons/*", "transform-links/apply"],
                 },
             ])
