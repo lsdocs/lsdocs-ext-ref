@@ -24,10 +24,12 @@ use std::time::SystemTime;
 
 use lsdocs_plugin_sdk::doctree::Document;
 use lsdocs_plugin_sdk::hooks::{
-    Collection, DocumentOutput, Hook, InspectDocument, ProjectOutput, RunProject,
+    Collection, DocumentOutput, Hook, InspectDocument, ProjectOutput, Rewrite, RewriteDocument,
+    RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    Defines, Definition, Diagnostic, FileContent, FileEntry, RoleSyntax, Severity, Stage,
+    Data, Defines, Definition, Diagnostic, Empty, FileContent, FileEntry, HookDecl, RoleSyntax,
+    Scope, Severity, Stage,
 };
 use lsdocs_plugin_sdk::{Context, FILES, Kind, PAGES, Plugin, PluginError, PluginResult, Setup};
 
@@ -107,6 +109,32 @@ pub fn plugin() -> Plugin {
             // own targets.
             Hook::project("targets", Stage::Resolve).writes(&LINK_TARGETS),
             Targets {
+                state: state.clone(),
+            },
+        )
+        .dynamic_hook(
+            // Role nodes of the roles declared above become the pending
+            // references transform-links resolves, before its `resolve`.
+            // A role a plugin converts first (sphinx-addons, apidoc) is
+            // no longer a role node, so it is left alone.
+            //
+            // It reads every node (`{"node": "*"}`): the domains come from
+            // the inventories, and hook declarations cannot depend on the
+            // settings yet (lsdocs-plugin-sdk#47), so it cannot read them
+            // as `role:<domain>:*` items and is sent every document. The
+            // typed builder cannot read every node, hence a dynamic hook.
+            HookDecl {
+                id: "roles".into(),
+                scope: Scope::Document,
+                stage: Stage::Resolve,
+                reads: vec![Data::Node("*".into()), Data::Documents(Empty {})],
+                writes: [Kind::PendingReference, Kind::Text, Kind::InlineCode]
+                    .map(|k| Data::Node(k.name().into()))
+                    .into(),
+                before: vec!["transform-links/resolve".into()],
+                after: Vec::new(),
+            },
+            Roles {
                 state: state.clone(),
             },
         )
@@ -210,6 +238,43 @@ impl RunProject for Targets {
         for entry in targets::targets(&inventories) {
             out.add(&LINK_TARGETS, entry)?;
         }
+        Ok(())
+    }
+}
+
+/// The `roles` hook: declared role nodes become pending references. (A
+/// dynamic hook's handler serves every scope; only the document rewrite
+/// is declared.)
+struct Roles {
+    state: Shared,
+}
+
+impl RewriteDocument for Roles {
+    async fn run(
+        &self,
+        doc: &mut Document,
+        _out: &mut DocumentOutput<Rewrite>,
+        _ctx: &Context,
+    ) -> PluginResult<()> {
+        let inventories = self
+            .state
+            .lock()
+            .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?
+            .inventories
+            .clone();
+        roles::rewrite(&mut doc.children, inventories.declared());
+        Ok(())
+    }
+}
+
+impl InspectDocument for Roles {
+    async fn run(&self, _: &Document, _: &mut DocumentOutput, _: &Context) -> PluginResult<()> {
+        Ok(())
+    }
+}
+
+impl RunProject for Roles {
+    async fn run(&self, _: &mut ProjectOutput, _: &Context) -> PluginResult<()> {
         Ok(())
     }
 }
@@ -433,6 +498,49 @@ mod tests {
             })
         );
         assert_eq!(run.documents[0].0.children, [pending("other.f")]);
+    }
+
+    #[tokio::test]
+    async fn role_nodes_of_inventory_domains_become_pending_references() {
+        let root = project("roles", LOCAL);
+        write_inventory(&root.join("inv/other.inv"), "other.f");
+        let plugin = plugin();
+        let setup = setup(&plugin, &root);
+        let role = |name: &str| -> Node {
+            lsdocs_plugin_sdk::doctree::Role {
+                name: name.into(),
+                text: "other.f".into(),
+                ..Default::default()
+            }
+            .into()
+        };
+        let mut doc = Document::new("index.md");
+        doc.children = vec![role("py:func"), role("cpp:func")];
+        let out = testing::run_hooks_in(&plugin, &testing::context(&setup), vec![doc])
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            out[0].0.children,
+            [
+                PendingReference {
+                    domain: "py".into(),
+                    role: "func".into(),
+                    target: "other.f".into(),
+                    children: vec![
+                        InlineCode {
+                            value: "other.f()".into(),
+                            ..InlineCode::default()
+                        }
+                        .into()
+                    ],
+                    ..PendingReference::default()
+                }
+                .into(),
+                // No inventory holds `cpp`: not declared, left alone.
+                role("cpp:func"),
+            ]
+        );
     }
 
     #[test]
@@ -770,6 +878,18 @@ inventory = \"missing.inv\"
                         "title": { "optional": "inline" },
                         "priority": { "optional": "integer" },
                     } } } }],
+                },
+                {
+                    "id": "roles",
+                    "scope": "document",
+                    "stage": "resolve",
+                    "reads": [{ "node": "*" }, { "documents": {} }],
+                    "writes": [
+                        { "node": "pending_reference" },
+                        { "node": "text" },
+                        { "node": "inline_code" },
+                    ],
+                    "before": ["transform-links/resolve"],
                 },
                 {
                     "id": "objects",

@@ -22,8 +22,13 @@ their Sphinx inventories (`objects.inv`, version 2).
   other domain its inventories hold, so any role of those domains
   parses. A role another plugin declares by name wins over a pattern,
   so sphinx-addons' `std:ref`, `std:doc` and `std:term` need no
-  `overrides`. Turning role nodes into pending references is up to the
-  plugin of their domain (sphinx-addons, apidoc).
+  `overrides`. The hook `roles` turns the role nodes these cover into
+  pending references for transform-links to resolve (before its
+  `resolve`): `title <target>` split, `~` showing the last name only.
+  A role another plugin converted first is left alone. Its domains come
+  from the settings, which hook declarations cannot depend on yet
+  (lsdocs-plugin-sdk#47), so it reads every node and is sent every
+  document.
 - `targets`: the hook `targets` writes every inventory object to the
   `link-targets` collection (defined and read by transform-links) as an
   external target (`target.url`), with its priority and, when it has
@@ -41,6 +46,8 @@ their Sphinx inventories (`objects.inv`, version 2).
   The inventory's project name and version are `[project]` `name` and
   `version` in `lsdocs.toml` (empty when unset).
 - Hooks: `targets` (project, stage `resolve`) writes `link-targets`;
+  `roles` (every document, stage `resolve`, before transform-links'
+  `resolve`) writes `pending_reference`s;
   `objects` (documents with an `object_target` or a `heading`) and
   `titles` (every document), stage `resolve`, write the collections
   `ext-ref-objects` and `ext-ref-titles` for the export; `files`
@@ -90,10 +97,8 @@ node (`{"node": "*"}`) rather than its `role:<name>` items.
   it on a page.
 - ext-links runs after sphinx-addons and transform-links whatever the
   config's order.
-- Without a plugin turning a domain's roles into pending references
-  (apidoc for its language, sphinx-addons for `std`), a role such as
-  `:py:func:` parses but is not linked: ext-ref no longer resolves role
-  nodes itself.
+- References resolve only with transform-links configured: ext-ref
+  writes link targets and pending references, not links.
 - ext-links: a caption without `%s` is shown as is, for every target
   (Sphinx 6 rejects it). An explicit title is plain text, as in Sphinx.
 - Domain patterns need parsers that support them (lsdocs-protocol#30).
