@@ -91,7 +91,7 @@ pub fn plugin() -> Plugin {
             HookDecl {
                 id: "apply".into(),
                 scope: Scope::Document,
-                stage: Stage::Resolve,
+                stage: Stage::Edit,
                 reads: vec![Data::Node("*".into()), Data::Documents(Empty {})],
                 writes: [Kind::Link, Kind::Text]
                     .map(|k| Data::Node(k.name().into()))
@@ -335,7 +335,7 @@ mod tests {
                 {
                     "id": "apply",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [{ "node": "*" }, { "documents": {} }],
                     "writes": [{ "node": "link" }, { "node": "text" }],
                     "after": ["sphinx-addons/*", "transform-links/apply"],

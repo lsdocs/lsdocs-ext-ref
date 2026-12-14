@@ -45,13 +45,13 @@ their Sphinx inventories (`objects.inv`, version 2).
   get 1. Documents without a page add nothing.
   The inventory's project name and version are `[project]` `name` and
   `version` in `lsdocs.toml` (empty when unset).
-- Hooks: `targets` (project, stage `resolve`) writes `link-targets`;
-  `roles` (every document, stage `resolve`, before transform-links'
+- Hooks: `targets` (project, stage `edit`) writes `link-targets`;
+  `roles` (every document, stage `edit`, before transform-links'
   `resolve`) writes `pending_reference`s;
   `objects` (documents with an `object_target` or a `heading`) and
-  `titles` (every document), stage `resolve`, write the collections
+  `titles` (every document), stage `edit`, write the collections
   `ext-ref-objects` and `ext-ref-titles` for the export; `files`
-  (project, stage `assemble`) reads them and the host's `pages`, writes
+  (project, stage `index`) reads them and the host's `pages`, writes
   `objects.inv` to the host's `files` collection (through the stash),
   and reports the loading warnings.
 

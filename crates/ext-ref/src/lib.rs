@@ -107,7 +107,7 @@ pub fn plugin() -> Plugin {
             // The inventories' objects, once per build: transform-links
             // resolves pending references against them, after the site's
             // own targets.
-            Hook::project("targets", Stage::Resolve).writes(&LINK_TARGETS),
+            Hook::project("targets", Stage::Edit).writes(&LINK_TARGETS),
             Targets {
                 state: state.clone(),
             },
@@ -126,7 +126,7 @@ pub fn plugin() -> Plugin {
             HookDecl {
                 id: "roles".into(),
                 scope: Scope::Document,
-                stage: Stage::Resolve,
+                stage: Stage::Edit,
                 reads: vec![Data::Node("*".into()), Data::Documents(Empty {})],
                 writes: [Kind::PendingReference, Kind::Text, Kind::InlineCode]
                     .map(|k| Data::Node(k.name().into()))
@@ -146,7 +146,7 @@ pub fn plugin() -> Plugin {
             // its title is its `title` metadata, which `titles` records.
             // The heading's inline content (its text) counts as the
             // heading.
-            Hook::document("objects", Stage::Resolve)
+            Hook::document("objects", Stage::Edit)
                 .reads_nodes([Kind::ObjectTarget, Kind::Heading])
                 .reads_documents()
                 .writes(&OBJECTS),
@@ -157,7 +157,7 @@ pub fn plugin() -> Plugin {
         .hook(
             // Reads no node kind, so it is sent every document: every page
             // is in the inventory.
-            Hook::document("titles", Stage::Resolve)
+            Hook::document("titles", Stage::Edit)
                 .reads_metadata(&["title"])
                 .reads_documents()
                 .writes(&TITLES),
@@ -166,7 +166,7 @@ pub fn plugin() -> Plugin {
             },
         )
         .hook(
-            Hook::project("files", Stage::Assemble)
+            Hook::project("files", Stage::Index)
                 .reads(&PAGES)
                 .reads(&OBJECTS)
                 .reads(&TITLES)
@@ -779,10 +779,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(caps.render, None);
         let files = hook(&caps.hooks, "files");
-        assert_eq!(
-            (files.scope, files.stage),
-            (Scope::Project, Stage::Assemble)
-        );
+        assert_eq!((files.scope, files.stage), (Scope::Project, Stage::Index));
         assert!(files.reads.contains(&PAGES.data()));
         assert!(files.writes.contains(&FILES.data()));
         // Exporting, it collects from every document: each has a page.
@@ -868,7 +865,7 @@ inventory = \"missing.inv\"
                 {
                     "id": "targets",
                     "scope": "project",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [],
                     "writes": [{ "collection": { "name": "link-targets", "shape": { "record": {
                         "domain": "string",
@@ -882,7 +879,7 @@ inventory = \"missing.inv\"
                 {
                     "id": "roles",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [{ "node": "*" }, { "documents": {} }],
                     "writes": [
                         { "node": "pending_reference" },
@@ -894,7 +891,7 @@ inventory = \"missing.inv\"
                 {
                     "id": "objects",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [
                         { "node": "object_target" },
                         { "node": "heading" },
@@ -905,14 +902,14 @@ inventory = \"missing.inv\"
                 {
                     "id": "titles",
                     "scope": "document",
-                    "stage": "resolve",
+                    "stage": "edit",
                     "reads": [{ "metadata": "title" }, { "documents": {} }],
                     "writes": [{ "collection": { "name": "ext-ref-titles", "shape": titles } }],
                 },
                 {
                     "id": "files",
                     "scope": "project",
-                    "stage": "assemble",
+                    "stage": "index",
                     "reads": [
                         { "collection": { "name": "pages", "shape": { "record": {
                             "source": "source",
