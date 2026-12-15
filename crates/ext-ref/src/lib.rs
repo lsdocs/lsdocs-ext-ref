@@ -24,12 +24,12 @@ use std::time::SystemTime;
 
 use lsdocs_plugin_sdk::doctree::Document;
 use lsdocs_plugin_sdk::hooks::{
-    Collection, DocumentOutput, Hook, InspectDocument, ProjectOutput, Rewrite, RewriteDocument,
-    RunProject,
+    Collection, DocumentOutput, Hook, InspectDocument, Priority, ProjectOutput, Rewrite,
+    RewriteDocument, RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    Data, Defines, Definition, Diagnostic, Empty, FileContent, FileEntry, HookDecl, RoleSyntax,
-    Scope, Severity, Stage,
+    Data, Defines, Definition, Diagnostic, FileContent, FileEntry, HookDecl, RoleSyntax, Scope,
+    Severity, Stage,
 };
 use lsdocs_plugin_sdk::{Context, FILES, Kind, PAGES, Plugin, PluginError, PluginResult, Setup};
 
@@ -105,8 +105,8 @@ pub fn plugin() -> Plugin {
         .cache_key(move |_: &Setup| key_state.lock().ok().map(|s| s.digest.clone()))
         .hook(
             // The inventories' objects, once per build: transform-links
-            // resolves pending references against them, after the site's
-            // own targets.
+            // resolves pending references against them at a higher
+            // priority, after the site's own targets.
             Hook::project("targets", Stage::Edit).writes(&LINK_TARGETS),
             Targets {
                 state: state.clone(),
@@ -114,9 +114,10 @@ pub fn plugin() -> Plugin {
         )
         .dynamic_hook(
             // Role nodes of the roles declared above become the pending
-            // references transform-links resolves, before its `resolve`.
-            // A role a plugin converts first (sphinx-addons, apidoc) is
-            // no longer a role node, so it is left alone.
+            // references transform-links resolves (at a higher priority).
+            // Early in the stage; a role a plugin converts first
+            // (sphinx-addons, apidoc: at the same priority, earlier in
+            // the config) is no longer a role node, so it is left alone.
             //
             // It reads every node (`{"node": "*"}`): the domains come from
             // the inventories, and hook declarations cannot depend on the
@@ -127,12 +128,11 @@ pub fn plugin() -> Plugin {
                 id: "roles".into(),
                 scope: Scope::Document,
                 stage: Stage::Edit,
-                reads: vec![Data::Node("*".into()), Data::Documents(Empty {})],
+                priority: Priority::EARLY,
+                reads: vec![Data::Node("*".into())],
                 writes: [Kind::PendingReference, Kind::Text, Kind::InlineCode]
                     .map(|k| Data::Node(k.name().into()))
                     .into(),
-                before: vec!["transform-links/resolve".into()],
-                after: Vec::new(),
             },
             Roles {
                 state: state.clone(),
@@ -140,15 +140,15 @@ pub fn plugin() -> Plugin {
         )
         // Hook declarations cannot depend on the settings, so the export
         // hooks are declared even with `export = false` (they then write
-        // nothing). Both read `documents`, so generated pages are listed.
+        // nothing). Every page is sent to them, generated ones included.
         .hook(
             // A document with none of these kinds defines no object, and
             // its title is its `title` metadata, which `titles` records.
             // The heading's inline content (its text) counts as the
-            // heading.
+            // heading. Late in the stage, so heading text is final.
             Hook::document("objects", Stage::Edit)
+                .priority(Priority::LATE)
                 .reads_nodes([Kind::ObjectTarget, Kind::Heading])
-                .reads_documents()
                 .writes(&OBJECTS),
             CollectObjects {
                 state: state.clone(),
@@ -158,8 +158,8 @@ pub fn plugin() -> Plugin {
             // Reads no node kind, so it is sent every document: every page
             // is in the inventory.
             Hook::document("titles", Stage::Edit)
+                .priority(Priority::LATE)
                 .reads_metadata(&["title"])
-                .reads_documents()
                 .writes(&TITLES),
             CollectTitles {
                 state: state.clone(),
@@ -842,6 +842,23 @@ inventory = \"missing.inv\"
     }
 
     #[test]
+    fn objects_reads_heading_text_after_rewriters() {
+        // Hooks that rewrite heading text run at the default priority or
+        // lower, so `objects` records the final text.
+        let root = project("late", LOCAL);
+        let plugin = plugin();
+        let caps = plugin.capabilities_for(&setup(&plugin, &root));
+        let _ = std::fs::remove_dir_all(&root);
+        let objects = caps.hooks.iter().find(|h| h.id == "objects").unwrap();
+        assert!(objects.priority >= lsdocs_plugin_sdk::Priority::LATE);
+        assert!(caps.hooks.iter().all(|h| {
+            !serde_json::to_string(&h.reads)
+                .unwrap()
+                .contains("documents")
+        }),);
+    }
+
+    #[test]
     fn declares_hooks() {
         let root = project("declares", LOCAL);
         write_inventory(&root.join("inv/other.inv"), "other.f");
@@ -880,13 +897,13 @@ inventory = \"missing.inv\"
                     "id": "roles",
                     "scope": "document",
                     "stage": "edit",
-                    "reads": [{ "node": "*" }, { "documents": {} }],
+                    "priority": 300,
+                    "reads": [{ "node": "*" }],
                     "writes": [
                         { "node": "pending_reference" },
                         { "node": "text" },
                         { "node": "inline_code" },
                     ],
-                    "before": ["transform-links/resolve"],
                 },
                 {
                     "id": "objects",
@@ -895,15 +912,16 @@ inventory = \"missing.inv\"
                     "reads": [
                         { "node": "object_target" },
                         { "node": "heading" },
-                        { "documents": {} },
                     ],
+                    "priority": 700,
                     "writes": [{ "collection": { "name": "ext-ref-objects", "shape": objects } }],
                 },
                 {
                     "id": "titles",
                     "scope": "document",
                     "stage": "edit",
-                    "reads": [{ "metadata": "title" }, { "documents": {} }],
+                    "priority": 700,
+                    "reads": [{ "metadata": "title" }],
                     "writes": [{ "collection": { "name": "ext-ref-titles", "shape": titles } }],
                 },
                 {

@@ -10,7 +10,7 @@ use lsdocs_plugin_sdk::hooks::{
     DocumentOutput, InspectDocument, ProjectOutput, Rewrite, RewriteDocument, RunProject,
 };
 use lsdocs_plugin_sdk::protocol::{
-    ConfigInfo, Data, Defines, Definition, Empty, HookDecl, RoleSyntax, Scope, Stage,
+    ConfigInfo, Data, Defines, Definition, HookDecl, RoleSyntax, Scope, Stage,
 };
 use lsdocs_plugin_sdk::{Context, Kind, Plugin, PluginResult, Setup, config};
 use serde::{Deserialize, Serialize};
@@ -79,25 +79,21 @@ pub fn plugin() -> Plugin {
             // yet (lsdocs-plugin-sdk#47), so it cannot read them as
             // `role:<name>` items and is sent every document.
             //
-            // `after` sphinx-addons and transform-links' `apply`, the order
-            // of the usual configuration: a role sphinx-addons also
-            // declares stays sphinx-addons', and transform-links collects
-            // headings before this rewrites their roles. Data flow alone
-            // would put it before both: sphinx-addons' `collect` reads the
-            // role nodes this rewrites, and transform-links' `collect` the
-            // links it writes.
+            // At the default priority: after sphinx-addons' `apply`
+            // (earlier in the stage), so a role sphinx-addons also declares
+            // stays sphinx-addons', and before transform-links' `collect`
+            // (late in the stage), which sees the links it writes.
             // The typed builder has no way to read every node, so the
             // declaration is written out (a dynamic hook).
             HookDecl {
                 id: "apply".into(),
                 scope: Scope::Document,
                 stage: Stage::Edit,
-                reads: vec![Data::Node("*".into()), Data::Documents(Empty {})],
+                priority: lsdocs_plugin_sdk::Priority::NORMAL,
+                reads: vec![Data::Node("*".into())],
                 writes: [Kind::Link, Kind::Text]
                     .map(|k| Data::Node(k.name().into()))
                     .into(),
-                before: Vec::new(),
-                after: vec!["sphinx-addons/*".into(), "transform-links/apply".into()],
             },
             Apply,
         )
@@ -336,9 +332,8 @@ mod tests {
                     "id": "apply",
                     "scope": "document",
                     "stage": "edit",
-                    "reads": [{ "node": "*" }, { "documents": {} }],
+                    "reads": [{ "node": "*" }],
                     "writes": [{ "node": "link" }, { "node": "text" }],
-                    "after": ["sphinx-addons/*", "transform-links/apply"],
                 },
             ])
         );
