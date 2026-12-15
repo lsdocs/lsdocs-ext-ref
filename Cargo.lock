@@ -227,7 +227,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "lsdocs-doctree"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#9abf480f4565be450cac055ec486f8963582c460"
+source = "git+https://github.com/lsdocs/lsdocs-doctree?branch=main#0bd6b8f6dbad06b3067125b90985590d595ae130"
 dependencies = [
  "serde",
  "serde_json",
@@ -258,7 +258,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f4b6b66e2ff2e121e6b2f37911a11d31d2a357a8"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=claude%2Fjolly-volta-m2t89x#2d998a6cab5b40fa6893d769efcaa15589ce0648"
 dependencies = [
  "lsdocs-plugin-sdk-derive",
  "lsdocs-protocol",
@@ -272,7 +272,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-plugin-sdk-derive"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f4b6b66e2ff2e121e6b2f37911a11d31d2a357a8"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=claude%2Fjolly-volta-m2t89x#2d998a6cab5b40fa6893d769efcaa15589ce0648"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -282,7 +282,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-protocol"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=main#533045546c15d5ae42d00e97f833e304816c35e8"
+source = "git+https://github.com/lsdocs/lsdocs-protocol?branch=claude%2Fjolly-volta-m2t89x#4c06844d3b065363afb77e32e4689586452c614c"
 dependencies = [
  "lsdocs-doctree",
  "rmp-serde",
@@ -294,7 +294,7 @@ dependencies = [
 [[package]]
 name = "lsdocs-rpc"
 version = "0.1.0"
-source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=main#f4b6b66e2ff2e121e6b2f37911a11d31d2a357a8"
+source = "git+https://github.com/lsdocs/lsdocs-plugin-sdk?branch=claude%2Fjolly-volta-m2t89x#2d998a6cab5b40fa6893d769efcaa15589ce0648"
 dependencies = [
  "bytes",
  "futures-util",
