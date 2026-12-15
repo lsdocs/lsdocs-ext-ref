@@ -375,13 +375,7 @@ impl RunProject for Files {
         } else {
             FileContent::Bytes(bytes)
         };
-        out.add(
-            &FILES,
-            FileEntry {
-                path: "objects.inv".into(),
-                content,
-            },
-        )
+        out.add(&FILES, FileEntry::new("objects.inv", content))
     }
 }
 
@@ -940,6 +934,7 @@ inventory = \"missing.inv\"
                     "writes": [{ "collection": { "name": "files", "shape": { "record": {
                         "path": "output-path",
                         "content": "file",
+                        "base": { "optional": { "enum": ["outside"] } },
                     } } } }],
                 },
             ])
