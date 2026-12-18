@@ -62,9 +62,12 @@ pub fn plugin() -> Plugin {
         .defines(|setup: &Setup| Defines {
             roles: Settings::from_value(&setup.settings)
                 .links
-                .into_keys()
-                .map(|name| Definition {
-                    syntax: RoleSyntax { name },
+                .into_iter()
+                .map(|(name, link)| Definition {
+                    syntax: RoleSyntax {
+                        name,
+                        description: Some(describe(&link)),
+                    },
                     is_override: false,
                 })
                 .collect(),
@@ -97,6 +100,15 @@ pub fn plugin() -> Plugin {
             },
             Apply,
         )
+}
+
+/// The description of a link's role, for editors.
+fn describe(link: &LinkTemplate) -> String {
+    format!(
+        "Links to `{}`, with the target in place of `%s`.\n\n\
+         Content: the target, or `title <target>`.",
+        link.url
+    )
 }
 
 /// The `apply` hook: replaces the role nodes of the links with links.
@@ -315,6 +327,32 @@ mod tests {
         assert!(caps.cache.is_some());
     }
 
+    #[test]
+    fn declarations_have_descriptions() {
+        let settings = format!("{ISSUE}[links.pep]\nurl = \"https://peps.test/pep-%s/\"\n");
+        let (plugin, setup) = set_up("descriptions", &settings);
+        let defines = plugin.capabilities_for(&setup).defines;
+        assert!(!defines.roles.is_empty(), "no roles declared");
+        let missing: Vec<String> = defines
+            .roles
+            .iter()
+            .filter(|r| r.syntax.description.as_deref().is_none_or(str::is_empty))
+            .map(|r| format!("role `{}`", r.syntax.name))
+            .collect();
+        assert!(missing.is_empty(), "no description: {}", missing.join(", "));
+    }
+
+    #[test]
+    fn role_descriptions_name_the_url() {
+        let (plugin, setup) = set_up("description-url", ISSUE);
+        let defines = plugin.capabilities_for(&setup).defines;
+        let description = defines.roles[0].syntax.description.clone().unwrap();
+        assert!(
+            description.contains("https://x.test/issues/%s"),
+            "{description}"
+        );
+    }
+
     #[tokio::test]
     async fn other_roles_are_left_alone() {
         let node = role("kbd", "Ctrl");
@@ -339,7 +377,10 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(&caps.defines).unwrap(),
-            json!({ "roles": [{ "name": "issue" }] })
+            json!({ "roles": [{
+                "name": "issue",
+                "description": "Links to `https://x.test/issues/%s`, with the target in place of `%s`.\n\nContent: the target, or `title <target>`.",
+            }] })
         );
     }
 }
