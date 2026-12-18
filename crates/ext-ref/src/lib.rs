@@ -94,7 +94,10 @@ pub fn plugin() -> Plugin {
                     .declared()
                     .iter()
                     .map(|name| Definition {
-                        syntax: RoleSyntax { name: name.clone() },
+                        syntax: RoleSyntax {
+                            name: name.clone(),
+                            description: Some(roles::describe(name, inventories.loaded())),
+                        },
                         is_override: false,
                     })
                     .collect(),
@@ -554,6 +557,23 @@ mod tests {
     }
 
     #[test]
+    fn declarations_have_descriptions() {
+        let root = project("descriptions", LOCAL);
+        write_inventory(&root.join("inv/other.inv"), "other.f");
+        let plugin = plugin();
+        let defines = plugin.capabilities_for(&setup(&plugin, &root)).defines;
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!defines.roles.is_empty(), "no roles declared");
+        let missing: Vec<String> = defines
+            .roles
+            .iter()
+            .filter(|r| r.syntax.description.as_deref().is_none_or(str::is_empty))
+            .map(|r| format!("role `{}`", r.syntax.name))
+            .collect();
+        assert!(missing.is_empty(), "no description: {}", missing.join(", "));
+    }
+
+    #[test]
     fn cache_key_follows_the_inventory_contents() {
         let root = project("key", LOCAL);
         let key = |name: &str| {
@@ -943,8 +963,16 @@ inventory = \"missing.inv\"
             serde_json::to_value(&caps.defines).unwrap(),
             json!({
                 "roles": [
-                    { "name": "std:*" },
-                    { "name": "py:*" },
+                    {
+                        "name": "std:*",
+                        "description": "References a `std` object (label, document, \
+                            term, ...).\n\nContent: the object's name, or `title <name>`.",
+                    },
+                    {
+                        "name": "py:*",
+                        "description": "References a `py` object here or in the inventory \
+                            `other`.\n\nContent: the object's name, or `title <name>`.",
+                    },
                 ],
             })
         );

@@ -27,6 +27,28 @@ pub fn declared_roles(inventories: &[Loaded]) -> Vec<String> {
         .collect()
 }
 
+/// The description of the declared role pattern `pattern` (`py:*`), for
+/// editors: what it refers to, and which inventories hold that domain.
+pub fn describe(pattern: &str, inventories: &[Loaded]) -> String {
+    let domain = pattern.strip_suffix(":*").unwrap_or(pattern);
+    let names: Vec<String> = inventories
+        .iter()
+        .filter(|(_, _, inv)| inv.entries.iter().any(|e| e.domain == domain))
+        .map(|(name, _, _)| format!("`{name}`"))
+        .collect();
+    let what = if domain == "std" {
+        "a `std` object (label, document, term, ...)".to_owned()
+    } else {
+        format!("a `{domain}` object")
+    };
+    let from = match names.len() {
+        0 => String::new(),
+        1 => format!(" here or in the inventory {}", names.join("")),
+        _ => format!(" here or in the inventories {}", names.join(", ")),
+    };
+    format!("References {what}{from}.\n\nContent: the object's name, or `title <name>`.")
+}
+
 /// Whether the declarations cover the role `name`: by name, or by a
 /// domain pattern.
 pub fn covers(declared: &[String], name: &str) -> bool {
@@ -179,6 +201,17 @@ mod tests {
         assert_eq!(declared_roles(&[]), ["std:*"]);
         let invs = [loaded(&["py", "std", "py"]), loaded(&["rs"])];
         assert_eq!(declared_roles(&invs), ["std:*", "py:*", "rs:*"]);
+    }
+
+    #[test]
+    fn descriptions_name_the_inventories() {
+        let invs = [loaded(&["py"])];
+        assert_eq!(
+            describe("py:*", &invs),
+            "References a `py` object here or in the inventory `i`.\n\n\
+             Content: the object's name, or `title <name>`."
+        );
+        assert!(describe("std:*", &invs).starts_with("References a `std` object (label"));
     }
 
     #[test]
