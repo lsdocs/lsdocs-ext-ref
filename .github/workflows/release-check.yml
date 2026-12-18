@@ -27,3 +27,124 @@ jobs:
     uses: lsdocs/.github/.github/workflows/check-crates.yml@main
     permissions:
       contents: read
+
+  # The lsdocs-ext-ref executable: its archives, wheels and npm packages
+  # (artifacts unused). Only lsdocs-ext-ref's archives and npm packages: the
+  # archives' artifacts are named by target alone, so a second executable
+  # in this run would collide with them; both crates' wheels are built.
+  exe:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      package: lsdocs-ext-ref
+
+  exe-wheels-ref:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-wheels.yml@main
+    permissions:
+      contents: read
+    with:
+      working-directory: crates/ext-ref
+      artifact-prefix: lsdocs-ext-ref-
+      bindings: bin
+
+  # The version the executable's npm packages get: lsdocs-ext-ref's.
+  exe-version:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: crates/ext-ref/Cargo.toml
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: >-
+          echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p'
+          crates/ext-ref/Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+  npm-exe:
+    needs: [exe-version, exe]
+    uses: lsdocs/.github/.github/workflows/build-npm-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      binary: lsdocs-ext-ref
+      npm-name: "@lsdocs/ext-ref"
+      version: ${{ needs.exe-version.outputs.version }}
+
+  exe-wheels-links:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-wheels.yml@main
+    permissions:
+      contents: read
+    with:
+      working-directory: crates/ext-links
+      bindings: bin
+      artifact-prefix: lsdocs-ext-links-
+
+  # ext-links' archives and npm packages, under prefixed artifact names so
+  # they don't collide with ext-ref's.
+  exe-links:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    uses: lsdocs/.github/.github/workflows/build-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      package: lsdocs-ext-links
+      artifact-prefix: lsdocs-ext-links-
+
+  # The version the executable's npm packages get: lsdocs-ext-links'.
+  exe-version-links:
+    if: >-
+      github.event_name == 'pull_request'
+      && startsWith(github.head_ref, 'release-plz-')
+      && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: crates/ext-links/Cargo.toml
+          sparse-checkout-cone-mode: false
+      - id: version
+        run: >-
+          echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p'
+          crates/ext-links/Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+  npm-exe-links:
+    needs: [exe-version-links, exe-links]
+    uses: lsdocs/.github/.github/workflows/build-npm-bin.yml@main
+    permissions:
+      contents: read
+    with:
+      binary: lsdocs-ext-links
+      npm-name: "@lsdocs/ext-links"
+      version: ${{ needs.exe-version-links.outputs.version }}
+      artifacts: lsdocs-ext-links-bin-*
+      artifact-name: npm-packages-links

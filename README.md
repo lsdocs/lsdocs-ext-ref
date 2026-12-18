@@ -75,6 +75,26 @@ is declared after sphinx-addons' hooks, and after transform-links'
 cannot depend on yet (lsdocs-plugin-sdk#47), so its hook reads every
 node (`{"node": "*"}`) rather than its `role:<name>` items.
 
+## The executables
+
+lsdocs has both plugins built in. The `lsdocs-ext-ref` and
+`lsdocs-ext-links` executables are the same plugins on their own, for a
+version other than the one built into lsdocs: install each with
+`cargo binstall <name>`, `pip install <name>` or
+`npm install -g @lsdocs/<ext-ref or ext-links>`, then use it in place of
+the built-in with
+
+```toml
+[[plugins]]
+name = "ext-ref"
+command = ["lsdocs-ext-ref", "run-plugin"]
+```
+
+(`lsdocs-ext-links` the same way.) They have no commands of their own;
+`--version` prints the plugin's version and protocol version. Each crate
+is released under its own tags (`lsdocs-ext-ref/v*`,
+`lsdocs-ext-links/v*`).
+
 ## Known limitations
 
 - Only version 2 inventories are read (Sphinx has written version 2

@@ -49,3 +49,10 @@ shows them. `nur ci` runs what CI runs: run it before committing. Tools:
 
 README.md says what it holds and lists its known limitations and TODO;
 keep them current.
+
+Each of `crates/ext-ref` and `crates/ext-links` is a plugin and its
+executable of the same name (`src/bin`; `pyproject.toml` for PyPI, one per
+crate so each wheel holds one binary). `tag.yml`'s executable jobs are
+shared by the two crates and pick the crate by the tag; in
+`release-check.yml` only `lsdocs-ext-ref`'s archives and npm packages are
+dry-run (`build-bin.yml`'s artifacts are named by target alone).
