@@ -771,6 +771,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn c_and_cpp_roles_reach_what_sphinx_lets_them() {
+        // Each (inventory object type, role): Sphinx's C and C++ domains
+        // let the role reach the object; none is the role's own name.
+        let cases = [
+            ("c:var", "c", "data"),
+            ("c:member", "c", "data"),
+            ("c:function", "c", "type"),
+            ("cpp:functionParam", "cpp", "var"),
+            ("cpp:templateParam", "cpp", "class"),
+            ("cpp:templateParam", "cpp", "type"),
+            ("cpp:class", "cpp", "struct"),
+        ];
+        for (kind, domain, role) in cases {
+            let tag = format!("{domain}-{role}-{}", kind.replace(':', "-"));
+            assert_eq!(
+                resolved(
+                    &tag,
+                    &[(kind, "x")],
+                    Vec::new(),
+                    Vec::new(),
+                    reference(domain, role, "x")
+                )
+                .await
+                .as_deref(),
+                Some("https://other.test/api.html#x"),
+                "{domain}:{role} to {kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn js_func_reaches_a_js_inventory_with_ts_configured() {
         // apidoc-typescript's `js:func` searches `ts`, then `js`; a name
         // only a Sphinx JavaScript inventory holds is still reached.

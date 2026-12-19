@@ -47,17 +47,36 @@ pub const SPHINX_ROLES: &[(&str, &str, &[&str])] = &[
             "type",
         ],
     ),
-    // C
+    // C: every role of Sphinx's C domain, with the object types it takes
     ("c", "func", &["function"]),
     ("c", "member", &["member", "var", "functionParam"]),
     ("c", "var", &["member", "var", "functionParam"]),
+    ("c", "data", &["member", "var", "functionParam"]),
+    ("c", "macro", &["macro"]),
     ("c", "struct", &["struct"]),
-    ("c", "type", &["type", "struct", "union", "enum"]),
-    // C++ (structs are stored as classes)
+    ("c", "union", &["union"]),
+    ("c", "enum", &["enum"]),
+    ("c", "enumerator", &["enumerator"]),
+    (
+        "c",
+        "type",
+        &["type", "function", "struct", "union", "enum"],
+    ),
+    // C++: every role of Sphinx's C++ domain (structs are stored as
+    // classes; template parameters are reached as their kind of name)
     ("cpp", "func", &["function"]),
-    ("cpp", "var", &["member"]),
-    ("cpp", "struct", &["class"]),
+    ("cpp", "class", &["class", "templateParam"]),
+    ("cpp", "struct", &["class", "templateParam"]),
+    ("cpp", "union", &["union", "templateParam"]),
+    (
+        "cpp",
+        "member",
+        &["member", "functionParam", "templateParam"],
+    ),
+    ("cpp", "var", &["member", "functionParam", "templateParam"]),
+    ("cpp", "concept", &["concept"]),
     ("cpp", "enum", &["enum", "enum-struct", "enum-class"]),
+    ("cpp", "enumerator", &["enumerator"]),
     (
         "cpp",
         "type",
@@ -69,6 +88,7 @@ pub const SPHINX_ROLES: &[(&str, &str, &[&str])] = &[
             "enum",
             "enum-struct",
             "enum-class",
+            "templateParam",
         ],
     ),
     // JavaScript
