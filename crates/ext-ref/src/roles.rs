@@ -62,8 +62,9 @@ pub const SPHINX_ROLES: &[(&str, &str, &[&str])] = &[
         "type",
         &["type", "function", "struct", "union", "enum"],
     ),
-    // C++: every role of Sphinx's C++ domain (structs are stored as
-    // classes; template parameters are reached as their kind of name)
+    // C++: every role of Sphinx's C++ domain but `any` (structs are
+    // stored as classes; template parameters are reached as their kind of
+    // name)
     ("cpp", "func", &["function"]),
     ("cpp", "class", &["class", "templateParam"]),
     ("cpp", "struct", &["class", "templateParam"]),
