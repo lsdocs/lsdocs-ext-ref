@@ -1,6 +1,8 @@
 //! The inventories' objects as `link-targets` entries: transform-links
 //! resolves `pending_reference` nodes against them (local targets first,
-//! then external ones like these, by priority).
+//! then external ones like these, by priority); and Sphinx's roles for
+//! the inventories' domains as `link-roles` entries, which say what
+//! object types each role takes.
 
 use lsdocs_plugin_sdk::Shape;
 use lsdocs_plugin_sdk::doctree::{LinkTarget, text};
@@ -62,6 +64,49 @@ pub struct LinkTargetEntry {
     pub title: Option<Inline>,
     /// The inventory's priority (the lowest number wins).
     pub priority: Option<i64>,
+}
+
+/// The `link-roles` collection, defined by transform-links (which reads
+/// it); this plugin writes Sphinx's roles for its inventories' domains to
+/// it. Entries for one domain and role are united, so a language plugin's
+/// entry for the same role widens Sphinx's instead of hiding it.
+pub const LINK_ROLES: Collection<LinkRoleEntry> = Collection::new("link-roles");
+
+/// One entry of [`LINK_ROLES`], in the shape transform-links reads: one
+/// role of one domain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Shape)]
+pub struct LinkRoleEntry {
+    /// The domain the role is written with: `py`, `js`, ...
+    pub domain: String,
+    /// The role without its domain: `func`.
+    pub role: String,
+    /// The object types (`link-targets` entry `kind`s) it takes; empty
+    /// takes any.
+    pub kinds: Vec<String>,
+    /// The domains it searches, in order.
+    pub domains: Vec<String>,
+}
+
+/// The `link-roles` entries of the inventories: each row of
+/// [`roles::SPHINX_ROLES`] whose domain some inventory holds, in the
+/// table's order, searching its own domain.
+pub fn link_roles(inventories: &Inventories) -> Vec<LinkRoleEntry> {
+    let held = |domain: &str| {
+        inventories
+            .loaded
+            .iter()
+            .any(|(_, _, inv)| inv.entries.iter().any(|e| e.domain == domain))
+    };
+    roles::SPHINX_ROLES
+        .iter()
+        .filter(|(domain, _, _)| held(domain))
+        .map(|(domain, role, kinds)| LinkRoleEntry {
+            domain: (*domain).to_owned(),
+            role: (*role).to_owned(),
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            domains: vec![(*domain).to_owned()],
+        })
+        .collect()
 }
 
 /// The `link-targets` entries of the inventories, in settings order then

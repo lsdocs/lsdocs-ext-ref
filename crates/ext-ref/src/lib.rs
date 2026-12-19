@@ -5,7 +5,9 @@
 //! At `initialize`, the settings loader also reads every inventory (from
 //! disk, the cache or the network: see [`fetch`]); the hook `targets`
 //! writes their objects to the `link-targets` collection, against which
-//! transform-links resolves pending references (see [`targets`]).
+//! transform-links resolves pending references, and Sphinx's roles for
+//! their domains to the `link-roles` collection, which says what object
+//! types each role takes (see [`targets`] and [`roles`]).
 //! Exporting, the hooks `objects` and `titles` gather each document's
 //! objects and title, and the hook `files` writes `objects.inv` to the
 //! host's `files` collection after rendering (see [`export`]).
@@ -35,7 +37,7 @@ use lsdocs_plugin_sdk::{Context, FILES, Kind, PAGES, Plugin, PluginError, Plugin
 
 use crate::export::{Objects, Title};
 use crate::settings::Settings;
-use crate::targets::{Inventories, LINK_TARGETS};
+use crate::targets::{Inventories, LINK_ROLES, LINK_TARGETS};
 
 /// Each document's objects and first heading, written by `objects`.
 const OBJECTS: Collection<Objects> = Collection::new("ext-ref-objects");
@@ -107,10 +109,13 @@ pub fn plugin() -> Plugin {
         // New inventory contents must not reuse cached results.
         .cache_key(move |_: &Setup| key_state.lock().ok().map(|s| s.digest.clone()))
         .hook(
-            // The inventories' objects, once per build: transform-links
-            // resolves pending references against them at a higher
-            // priority, after the site's own targets.
-            Hook::project("targets", Stage::Edit).writes(&LINK_TARGETS),
+            // The inventories' objects and Sphinx's roles for their
+            // domains, once per build: transform-links resolves pending
+            // references against them at a higher priority, after the
+            // site's own targets.
+            Hook::project("targets", Stage::Edit)
+                .writes(&LINK_TARGETS)
+                .writes(&LINK_ROLES),
             Targets {
                 state: state.clone(),
             },
@@ -222,24 +227,28 @@ fn exporting(state: &Shared) -> bool {
 }
 
 /// The `targets` hook: the inventories' objects as `link-targets`
-/// entries.
+/// entries, and Sphinx's roles for their domains as `link-roles` entries.
 struct Targets {
     state: Shared,
 }
 
 impl RunProject for Targets {
     async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-        if ctx.is_unread(&LINK_TARGETS) {
-            return Ok(());
-        }
         let inventories = self
             .state
             .lock()
             .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?
             .inventories
             .clone();
-        for entry in targets::targets(&inventories) {
-            out.add(&LINK_TARGETS, entry)?;
+        if !ctx.is_unread(&LINK_TARGETS) {
+            for entry in targets::targets(&inventories) {
+                out.add(&LINK_TARGETS, entry)?;
+            }
+        }
+        if !ctx.is_unread(&LINK_ROLES) {
+            for entry in targets::link_roles(&inventories) {
+                out.add(&LINK_ROLES, entry)?;
+            }
         }
         Ok(())
     }
@@ -537,6 +546,235 @@ mod tests {
                 // No inventory holds `cpp`: not declared, left alone.
                 role("cpp:func"),
             ]
+        );
+    }
+
+    /// Writes an inventory holding `entries` (`domain:objtype`, name),
+    /// each at `api.html#<name>`.
+    fn write_entries(path: &Path, entries: &[(&str, &str)]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let inv = Inventory {
+            project: "Other".into(),
+            version: "1".into(),
+            entries: entries
+                .iter()
+                .map(|(kind, name)| {
+                    let (domain, objtype) = kind.split_once(':').unwrap();
+                    Entry {
+                        name: (*name).into(),
+                        domain: domain.into(),
+                        objtype: objtype.into(),
+                        priority: 1,
+                        uri: format!("api.html#{name}"),
+                        dispname: None,
+                    }
+                })
+                .collect(),
+            skipped: 0,
+        };
+        std::fs::write(path, inventory::write(&inv)).unwrap();
+    }
+
+    /// A `link-roles` entry as JSON.
+    fn link_role(domain: &str, role: &str, kinds: &[&str], domains: &[&str]) -> serde_json::Value {
+        json!({ "domain": domain, "role": role, "kinds": kinds, "domains": domains })
+    }
+
+    #[tokio::test]
+    async fn writes_sphinx_roles_for_inventory_domains() {
+        let root = project("link-roles", LOCAL);
+        write_inventory(&root.join("inv/other.inv"), "other.f");
+        let plugin = plugin();
+        let setup = setup(&plugin, &root);
+        let run = testing::run(&plugin, &testing::context(&setup), Vec::new())
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        // Every `py` row of Sphinx's tables, once per build; no `c` row:
+        // no inventory holds `c`.
+        let entries = run.entries("link-roles");
+        assert!(entries.iter().all(|e| e.source.is_none()), "{entries:?}");
+        let values: Vec<_> = entries.into_iter().map(|e| e.value).collect();
+        let py = |role: &str, kinds: &[&str]| link_role("py", role, kinds, &["py"]);
+        assert_eq!(
+            values,
+            [
+                py("func", &["function"]),
+                py("meth", &["method", "classmethod", "staticmethod"]),
+                py("class", &["class", "exception"]),
+                py("exc", &["exception", "class"]),
+                py("attr", &["attribute", "property", "method"]),
+                py("data", &["data"]),
+                py("const", &["data", "attribute"]),
+                py("mod", &["module"]),
+                py("type", &["type"]),
+                py(
+                    "obj",
+                    &[
+                        "function",
+                        "data",
+                        "class",
+                        "exception",
+                        "method",
+                        "classmethod",
+                        "staticmethod",
+                        "attribute",
+                        "property",
+                        "module",
+                        "type",
+                    ]
+                ),
+            ]
+        );
+    }
+
+    /// Where transform-links' resolver links `reference`, in a project
+    /// with an inventory holding `inventory`, the link targets
+    /// `targets` of other plugins and the `link-roles` entries `roles`
+    /// (written by a language plugin, before ext-ref's).
+    async fn resolved(
+        tag: &str,
+        inventory: &[(&str, &str)],
+        targets: Vec<serde_json::Value>,
+        roles: Vec<serde_json::Value>,
+        reference: PendingReference,
+    ) -> Option<String> {
+        use lsdocs_plugin_sdk::protocol::{Entry as Delivered, HookDocumentParams};
+        let root = project(tag, LOCAL);
+        write_entries(&root.join("inv/other.inv"), inventory);
+        let ext_ref = plugin();
+        let setup = setup(&ext_ref, &root);
+        let run = testing::run(&ext_ref, &testing::context(&setup), Vec::new())
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let other = |value| Delivered {
+            from: "apidoc".into(),
+            source: None,
+            value,
+        };
+        let links = lsdocs_transform_links::plugin();
+        let setup = Setup::with_settings(InitializeParams::default(), json!({}));
+        let ctx = testing::context(&setup);
+        for (name, mut entries) in [("link-targets", targets), ("link-roles", roles)] {
+            let mut entries: Vec<_> = entries.drain(..).map(other).collect();
+            entries.extend(run.entries(name));
+            links
+                .collection(
+                    CollectionParams {
+                        name: name.into(),
+                        entries,
+                    },
+                    &ctx,
+                )
+                .await
+                .unwrap();
+        }
+        let result = links
+            .hook_document(
+                HookDocumentParams {
+                    hook: "resolve".into(),
+                    document: doc_with(reference.into()),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        match &result.document?.children[..] {
+            [Node::Link(link)] => Some(link.url.clone()),
+            _ => None,
+        }
+    }
+
+    fn reference(domain: &str, role: &str, target: &str) -> PendingReference {
+        PendingReference {
+            domain: domain.into(),
+            role: role.into(),
+            target: target.into(),
+            children: vec![text(target)],
+            ..PendingReference::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn py_func_reaches_an_inventory_method_with_python_configured() {
+        // The `link-roles` entries apidoc-python writes for these roles.
+        let python = || {
+            vec![
+                link_role(
+                    "py",
+                    "func",
+                    &["function", "method", "classmethod", "staticmethod"],
+                    &["py"],
+                ),
+                link_role("py", "attr", &["attribute", "property"], &["py"]),
+            ]
+        };
+        let inventory = [("py:method", "other.C.m")];
+        let at = |tag, role| async move {
+            resolved(
+                tag,
+                &inventory,
+                Vec::new(),
+                python(),
+                reference("py", role, "other.C.m"),
+            )
+            .await
+        };
+        // apidoc-python's `func` takes any callable: united with Sphinx's
+        // `py:func` (functions only), it reaches the inventory's methods.
+        assert_eq!(
+            at("py-func", "func").await.as_deref(),
+            Some("https://other.test/api.html#other.C.m")
+        );
+        // The other way round: Sphinx's `py:attr` takes methods, which
+        // apidoc-python's does not; the union keeps them.
+        assert_eq!(
+            at("py-attr", "attr").await.as_deref(),
+            Some("https://other.test/api.html#other.C.m")
+        );
+    }
+
+    #[tokio::test]
+    async fn js_func_reaches_a_js_inventory_with_ts_configured() {
+        // apidoc-typescript's `js:func` searches `ts`, then `js`; a name
+        // only a Sphinx JavaScript inventory holds is still reached.
+        let ts = vec![link_role(
+            "js",
+            "func",
+            &["function", "class"],
+            &["ts", "js"],
+        )];
+        let ts_target = json!({
+            "domain": "ts",
+            "kind": "function",
+            "name": "mine",
+            "target": { "document": "api/ts.md", "anchor": "ts.mine" },
+        });
+        assert_eq!(
+            resolved(
+                "js-func",
+                &[("js:function", "theirs")],
+                vec![ts_target],
+                ts,
+                reference("js", "func", "theirs"),
+            )
+            .await
+            .as_deref(),
+            Some("https://other.test/api.html#theirs")
+        );
+        // Without the TypeScript plugin, Sphinx's `js:func` takes it.
+        assert_eq!(
+            resolved(
+                "js-func-alone",
+                &[("js:function", "theirs")],
+                Vec::new(),
+                Vec::new(),
+                reference("js", "func", "theirs"),
+            )
+            .await
+            .as_deref(),
+            Some("https://other.test/api.html#theirs")
         );
     }
 
@@ -905,6 +1143,11 @@ inventory = \"missing.inv\"
                         "target": "target",
                         "title": { "optional": "inline" },
                         "priority": { "optional": "integer" },
+                    } } } }, { "collection": { "name": "link-roles", "shape": { "record": {
+                        "domain": "string",
+                        "role": "string",
+                        "kinds": { "list": "string" },
+                        "domains": { "list": "string" },
                     } } } }],
                 },
                 {
