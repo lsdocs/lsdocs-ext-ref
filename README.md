@@ -35,7 +35,14 @@ their Sphinx inventories (`objects.inv`, version 2).
   one, its display name as `title`. transform-links resolves pending
   references against it: a site's own targets win over an inventory's,
   then the lowest priority, then the first written (inventories in
-  settings order).
+  settings order). It also writes, for each domain the inventories hold
+  (`py`, `c`, `cpp`, `js`, `rst`), Sphinx's roles of that domain to the
+  `link-roles` collection (defined and read by transform-links): the
+  object types each role takes (`py:meth` takes `method`,
+  `classmethod` and `staticmethod`), searching its own domain. A
+  language plugin's entry for the same role is united with it, so a
+  configured apidoc plugin widens what a role takes instead of hiding
+  Sphinx's kinds.
 - `export`: with `export = true` (the default), the hooks `objects` and
   `titles` gather every document's objects (`ObjectTarget`s) and title,
   and after rendering the hook `files` writes `objects.inv`: each object at
@@ -45,7 +52,8 @@ their Sphinx inventories (`objects.inv`, version 2).
   get 1. Documents without a page add nothing.
   The inventory's project name and version are `[project]` `name` and
   `version` in `lsdocs.toml` (empty when unset).
-- Hooks: `targets` (project, stage `edit`) writes `link-targets`;
+- Hooks: `targets` (project, stage `edit`) writes `link-targets` and
+  `link-roles`;
   `roles` (every document, stage `edit`, before transform-links'
   `resolve`) writes `pending_reference`s;
   `objects` (documents with an `object_target` or a `heading`) and

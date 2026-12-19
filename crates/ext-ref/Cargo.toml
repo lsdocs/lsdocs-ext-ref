@@ -20,6 +20,8 @@ serde_json.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+# The end-to-end tests resolve through transform-links' resolver.
+lsdocs-transform-links.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 # `cargo binstall lsdocs-ext-ref` installs the `lsdocs-ext-ref`

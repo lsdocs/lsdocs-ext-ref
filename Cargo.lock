@@ -248,6 +248,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "lsdocs-plugin-sdk",
+ "lsdocs-transform-links",
  "serde",
  "serde_json",
  "tokio",
@@ -303,6 +304,16 @@ dependencies = [
  "tokio-util",
  "tracing",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "lsdocs-transform-links"
+version = "0.1.0"
+source = "git+https://github.com/lsdocs/lsdocs-transform-links?branch=main#cdc97cfd957669f1fb981003278d42c61735654a"
+dependencies = [
+ "lsdocs-plugin-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

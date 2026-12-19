@@ -1,14 +1,84 @@
 //! The roles the plugin declares: a domain pattern (`py:*`) for each
-//! domain its inventories hold, so any role of such a domain parses; and
+//! domain its inventories hold, so any role of such a domain parses;
 //! turning their role nodes into the `pending_reference` nodes
-//! transform-links resolves (which object types a role takes is
-//! transform-links' table).
+//! transform-links resolves; and Sphinx's role tables ([`SPHINX_ROLES`]),
+//! which say what object types each role takes: the plugin writes the
+//! rows of its inventories' domains to the `link-roles` collection (see
+//! [`crate::targets::link_roles`]).
 
 use std::collections::BTreeMap;
 
 use lsdocs_plugin_sdk::doctree::{InlineCode, Node, PendingReference, Role, Text};
 
 use crate::targets::Loaded;
+
+/// Python's callables. `py:func` and `py:meth` both take any of them, as
+/// apidoc-python's do: Sphinx itself finds a method through `py:func`.
+const PY_CALLABLES: &[&str] = &["function", "method", "classmethod", "staticmethod"];
+
+/// `(domain, role, kinds)`: the object types each role takes, from
+/// Sphinx's domains (`py`, `c`, `cpp`, `js`, `rst`), except that `py:func`
+/// and `py:meth` take every callable. C++ structs are stored as classes.
+pub const SPHINX_ROLES: &[(&str, &str, &[&str])] = &[
+    // Python
+    ("py", "func", PY_CALLABLES),
+    ("py", "meth", PY_CALLABLES),
+    ("py", "class", &["class", "exception"]),
+    ("py", "exc", &["exception", "class"]),
+    ("py", "attr", &["attribute", "property", "method"]),
+    ("py", "data", &["data"]),
+    ("py", "const", &["data", "attribute"]),
+    ("py", "mod", &["module"]),
+    ("py", "type", &["type"]),
+    (
+        "py",
+        "obj",
+        &[
+            "function",
+            "data",
+            "class",
+            "exception",
+            "method",
+            "classmethod",
+            "staticmethod",
+            "attribute",
+            "property",
+            "module",
+            "type",
+        ],
+    ),
+    // C
+    ("c", "func", &["function"]),
+    ("c", "member", &["member", "var", "functionParam"]),
+    ("c", "var", &["member", "var", "functionParam"]),
+    ("c", "struct", &["struct"]),
+    ("c", "type", &["type", "struct", "union", "enum"]),
+    // C++ (structs are stored as classes)
+    ("cpp", "func", &["function"]),
+    ("cpp", "var", &["member"]),
+    ("cpp", "struct", &["class"]),
+    ("cpp", "enum", &["enum", "enum-struct", "enum-class"]),
+    (
+        "cpp",
+        "type",
+        &[
+            "type",
+            "class",
+            "union",
+            "function",
+            "enum",
+            "enum-struct",
+            "enum-class",
+        ],
+    ),
+    // JavaScript
+    ("js", "func", &["function", "class"]),
+    ("js", "meth", &["method"]),
+    ("js", "attr", &["attribute"]),
+    ("js", "mod", &["module"]),
+    // reStructuredText
+    ("rst", "dir", &["directive", "directive:option"]),
+];
 
 /// The roles the plugin declares as syntax: the pattern `std:*` (so a
 /// project without `sphinx-addons` can write `std:ref`, `std:doc`,
