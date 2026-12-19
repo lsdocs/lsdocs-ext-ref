@@ -12,13 +12,17 @@ use lsdocs_plugin_sdk::doctree::{InlineCode, Node, PendingReference, Role, Text}
 
 use crate::targets::Loaded;
 
+/// Python's callables. `py:func` and `py:meth` both take any of them, as
+/// apidoc-python's do: Sphinx itself finds a method through `py:func`.
+const PY_CALLABLES: &[&str] = &["function", "method", "classmethod", "staticmethod"];
+
 /// `(domain, role, kinds)`: the object types each role takes, from
-/// Sphinx's domains (`py`, `c`, `cpp`, `js`, `rst`). C++ structs are
-/// stored as classes.
+/// Sphinx's domains (`py`, `c`, `cpp`, `js`, `rst`), except that `py:func`
+/// and `py:meth` take every callable. C++ structs are stored as classes.
 pub const SPHINX_ROLES: &[(&str, &str, &[&str])] = &[
     // Python
-    ("py", "func", &["function"]),
-    ("py", "meth", &["method", "classmethod", "staticmethod"]),
+    ("py", "func", PY_CALLABLES),
+    ("py", "meth", PY_CALLABLES),
     ("py", "class", &["class", "exception"]),
     ("py", "exc", &["exception", "class"]),
     ("py", "attr", &["attribute", "property", "method"]),

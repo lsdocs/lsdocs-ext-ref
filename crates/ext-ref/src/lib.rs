@@ -599,8 +599,14 @@ mod tests {
         assert_eq!(
             values,
             [
-                py("func", &["function"]),
-                py("meth", &["method", "classmethod", "staticmethod"]),
+                py(
+                    "func",
+                    &["function", "method", "classmethod", "staticmethod"]
+                ),
+                py(
+                    "meth",
+                    &["function", "method", "classmethod", "staticmethod"]
+                ),
                 py("class", &["class", "exception"]),
                 py("exc", &["exception", "class"]),
                 py("attr", &["attribute", "property", "method"]),
@@ -721,8 +727,8 @@ mod tests {
             )
             .await
         };
-        // apidoc-python's `func` takes any callable: united with Sphinx's
-        // `py:func` (functions only), it reaches the inventory's methods.
+        // apidoc-python's `func` and the inventory's both take any
+        // callable: united, they reach the inventory's methods.
         assert_eq!(
             at("py-func", "func").await.as_deref(),
             Some("https://other.test/api.html#other.C.m")
@@ -733,6 +739,35 @@ mod tests {
             at("py-attr", "attr").await.as_deref(),
             Some("https://other.test/api.html#other.C.m")
         );
+    }
+
+    #[tokio::test]
+    async fn py_func_and_meth_reach_inventory_callables_alone() {
+        // Without apidoc-python, `func` and `meth` are one role taking any
+        // callable, as the Python plugin's are.
+        let inventory = [
+            ("py:function", "other.f"),
+            ("py:method", "other.C.m"),
+            ("py:classmethod", "other.C.c"),
+            ("py:staticmethod", "other.C.s"),
+        ];
+        for role in ["func", "meth"] {
+            for (_, name) in inventory {
+                let tag = format!("alone-{role}-{}", name.replace('.', "-"));
+                assert_eq!(
+                    resolved(
+                        &tag,
+                        &inventory,
+                        Vec::new(),
+                        Vec::new(),
+                        reference("py", role, name)
+                    )
+                    .await,
+                    Some(format!("https://other.test/api.html#{name}")),
+                    "{role} {name}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
