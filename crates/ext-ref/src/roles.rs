@@ -6,8 +6,6 @@
 //! rows of its inventories' domains to the `link-roles` collection (see
 //! [`crate::targets::link_roles`]).
 
-use std::collections::BTreeMap;
-
 use lsdocs_plugin_sdk::doctree::{InlineCode, Node, PendingReference, Role, Text};
 
 use crate::targets::Loaded;
@@ -231,10 +229,9 @@ pub fn pending(r: &Role, declared: &[String]) -> Option<PendingReference> {
         domain: domain.to_owned(),
         role: role.to_owned(),
         target,
-        scope: Vec::new(),
         explicit,
-        attrs: BTreeMap::new(),
         children,
+        ..PendingReference::default()
     })
 }
 
