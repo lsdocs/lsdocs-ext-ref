@@ -97,6 +97,7 @@ pub fn plugin() -> Plugin {
                 writes: [Kind::Link, Kind::Text]
                     .map(|k| Data::Node(k.name().into()))
                     .into(),
+                formats: Vec::new(),
             },
             Apply,
         )

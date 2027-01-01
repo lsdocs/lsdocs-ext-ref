@@ -141,6 +141,7 @@ pub fn plugin() -> Plugin {
                 writes: [Kind::PendingReference, Kind::Text, Kind::InlineCode]
                     .map(|k| Data::Node(k.name().into()))
                     .into(),
+                formats: Vec::new(),
             },
             Roles {
                 state: state.clone(),
@@ -149,12 +150,14 @@ pub fn plugin() -> Plugin {
         // Hook declarations cannot depend on the settings, so the export
         // hooks are declared even with `export = false` (they then write
         // nothing). Every page is sent to them, generated ones included.
+        // Only for HTML: an inventory says where a website's objects are.
         .hook(
             // A document with none of these kinds defines no object, and
             // its title is its `title` metadata, which `titles` records.
             // The heading's inline content (its text) counts as the
             // heading. Late in the stage, so heading text is final.
             Hook::document("objects", Stage::Edit)
+                .formats(&["html"])
                 .priority(Priority::LATE)
                 .reads_nodes([Kind::ObjectTarget, Kind::Heading])
                 .writes(&OBJECTS),
@@ -166,6 +169,7 @@ pub fn plugin() -> Plugin {
             // Reads no node kind, so it is sent every document: every page
             // is in the inventory.
             Hook::document("titles", Stage::Edit)
+                .formats(&["html"])
                 .priority(Priority::LATE)
                 .reads_metadata(&["title"])
                 .writes(&TITLES),
@@ -175,6 +179,7 @@ pub fn plugin() -> Plugin {
         )
         .hook(
             Hook::project("files", Stage::Index)
+                .formats(&["html"])
                 .reads(&PAGES)
                 .reads(&OBJECTS)
                 .reads(&TITLES)
@@ -193,7 +198,7 @@ fn load(settings: &Settings, root: &Path, fetch: &fetch::Fetch) -> State {
         warnings.append(&mut w);
         inventories.push((name.clone(), source.clone(), inv));
     }
-    // The warnings too: the `files` hook reports them, and the host
+    // The warnings too: the `targets` hook reports them, and the host
     // replays a cached result's diagnostics.
     let digest = format!(
         "{:016x}",
@@ -228,18 +233,30 @@ fn exporting(state: &Shared) -> bool {
 
 /// The `targets` hook: the inventories' objects as `link-targets`
 /// entries, and Sphinx's roles for their domains as `link-roles` entries.
+/// It reports the loading warnings, as it runs in every build.
 struct Targets {
     state: Shared,
 }
 
 impl RunProject for Targets {
     async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-        let inventories = self
-            .state
-            .lock()
-            .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?
-            .inventories
-            .clone();
+        let (inventories, warnings) = {
+            let state = self
+                .state
+                .lock()
+                .map_err(|_| PluginError::new("ext-ref: the inventories were lost"))?;
+            (state.inventories.clone(), state.warnings.clone())
+        };
+        // As diagnostics of this hook, `-W` counts them and cached builds
+        // show them.
+        for message in warnings {
+            out.diagnostic(Diagnostic {
+                severity: Severity::Warning,
+                message,
+                code: Some("inventory".into()),
+                ..Diagnostic::default()
+            });
+        }
         if !ctx.is_unread(&LINK_TARGETS) {
             for entry in targets::targets(&inventories) {
                 out.add(&LINK_TARGETS, entry)?;
@@ -338,32 +355,14 @@ fn by_source<T: Clone>(entries: &[lsdocs_plugin_sdk::EntryOf<T>]) -> BTreeMap<St
 }
 
 /// The `files` hook: writes `objects.inv` to the `files` collection after
-/// rendering (through the stash, if the session has one), and reports the
-/// loading warnings.
+/// rendering (through the stash, if the session has one).
 struct Files {
     state: Shared,
 }
 
 impl RunProject for Files {
     async fn run(&self, out: &mut ProjectOutput, ctx: &Context) -> PluginResult<()> {
-        let (export, warnings) = {
-            let state = self
-                .state
-                .lock()
-                .map_err(|_| PluginError::new("ext-ref: the collected objects were lost"))?;
-            (state.export, state.warnings.clone())
-        };
-        // The loading warnings, every build: as diagnostics of this hook,
-        // `-W` counts them and cached builds show them.
-        for message in warnings {
-            out.diagnostic(Diagnostic {
-                severity: Severity::Warning,
-                message,
-                code: Some("inventory".into()),
-                ..Diagnostic::default()
-            });
-        }
-        if !export {
+        if !exporting(&self.state) {
             return Ok(());
         }
         let pages: Vec<_> = ctx
@@ -401,7 +400,7 @@ mod tests {
         Document, Heading, InlineCode, Node, ObjectTarget, Paragraph, PendingReference, text,
     };
     use lsdocs_plugin_sdk::protocol::{
-        CollectionParams, ConfigInfo, HookDecl, HookProjectParams, HookProjectResult,
+        CollectionParams, ConfigInfo, FormatInfo, HookDecl, HookProjectParams, HookProjectResult,
         InitializeParams, LogLevel, RenderedPage, Scope,
     };
     use lsdocs_plugin_sdk::{BoxFuture, Event, EventSink, testing};
@@ -670,6 +669,7 @@ mod tests {
                     CollectionParams {
                         name: name.into(),
                         entries,
+                        format: FormatInfo::default(),
                     },
                     &ctx,
                 )
@@ -681,6 +681,7 @@ mod tests {
                 HookDocumentParams {
                     hook: "resolve".into(),
                     document: doc_with(reference.into()),
+                    format: FormatInfo::default(),
                 },
                 &ctx,
             )
@@ -978,6 +979,7 @@ mod tests {
                 CollectionParams {
                     name: "pages".into(),
                     entries,
+                    format: FormatInfo::default(),
                 },
                 ctx,
             )
@@ -987,6 +989,7 @@ mod tests {
             .hook_project(
                 HookProjectParams {
                     hook: "files".into(),
+                    ..HookProjectParams::default()
                 },
                 ctx,
             )
@@ -1124,7 +1127,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loading_warnings_are_diagnostics_of_every_build() {
+    async fn a_bad_inventory_is_told_in_every_format() {
         // As diagnostics, `-W` counts them and a fully cached build still
         // shows them; with `export = false` and no references too.
         let root = project(
@@ -1141,9 +1144,15 @@ inventory = \"missing.inv\"
         let ctx = Context::new(recorder.clone(), &setup);
         let docs = vec![doc_with(pending("a")), Document::new("b.md")];
         testing::run_hooks_in(&plugin, &ctx, docs).await.unwrap();
-        for _ in 0..2 {
-            let result = files(&plugin, &ctx, Vec::new()).await;
-            assert!(written(&result, &ctx).is_empty());
+        for name in ["html", "pdf"] {
+            let params = HookProjectParams {
+                hook: "targets".into(),
+                format: FormatInfo {
+                    name: name.into(),
+                    ..FormatInfo::default()
+                },
+            };
+            let result = plugin.hook_project(params, &ctx).await.unwrap();
             assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
             let d = &result.diagnostics[0];
             assert_eq!(d.severity, Severity::Warning);
@@ -1153,6 +1162,10 @@ inventory = \"missing.inv\"
                 "{d:?}"
             );
         }
+        // Once: not with the files too.
+        let result = files(&plugin, &ctx, Vec::new()).await;
+        assert!(written(&result, &ctx).is_empty());
+        assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
         let _ = std::fs::remove_dir_all(&root);
         // Not logged as well.
         let lines = recorder.0.lock().unwrap().clone();
@@ -1238,6 +1251,7 @@ inventory = \"missing.inv\"
                     ],
                     "priority": 700,
                     "writes": [{ "collection": { "name": "ext-ref-objects", "shape": objects } }],
+                    "formats": ["html"],
                 },
                 {
                     "id": "titles",
@@ -1246,6 +1260,7 @@ inventory = \"missing.inv\"
                     "priority": 700,
                     "reads": [{ "metadata": "title" }],
                     "writes": [{ "collection": { "name": "ext-ref-titles", "shape": titles } }],
+                    "formats": ["html"],
                 },
                 {
                     "id": "files",
@@ -1265,6 +1280,7 @@ inventory = \"missing.inv\"
                         "content": "file",
                         "base": { "optional": { "enum": ["outside"] } },
                     } } } }],
+                    "formats": ["html"],
                 },
             ])
         );
